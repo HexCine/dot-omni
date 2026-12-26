@@ -10,11 +10,12 @@
 </p>
 
 <p align="center">
+  <a href="https://github.com/HexCine/dot-omni/releases/latest"><img src="https://img.shields.io/badge/Release-v0.4.1-f2efe9?style=flat-square" alt="Release v0.4.1" /></a>
   <img src="https://img.shields.io/badge/Python-3.11%2B-3776AB?style=flat-square&logo=python&logoColor=white" alt="Python 3.11+" />
   <img src="https://img.shields.io/badge/Dependencies-0%20(stdlib)-3fb97a?style=flat-square" alt="Zero Dependencies" />
   <img src="https://img.shields.io/badge/Idle%20RAM-~2%20MB-e05a36?style=flat-square" alt="~2 MB Idle RAM" />
   <img src="https://img.shields.io/badge/OpenAI%20API%20Cost-%240-e6b44c?style=flat-square" alt="$0 API Credits" />
-  <img src="https://img.shields.io/badge/Protocol-Official%20MCP%20Events-6366f1?style=flat-square" alt="Official MCP Events" />
+  <img src="https://img.shields.io/badge/Tests-21%2F21%20passing-3fb97a?style=flat-square" alt="21/21 Tests Passing" />
   <img src="https://img.shields.io/badge/License-MIT-95a0b3?style=flat-square" alt="MIT License" />
 </p>
 
@@ -30,7 +31,7 @@
 - **Tiny footprint (~2 MB idle RAM)** — pure Python 3.11+ standard library + SQLite WAL, with automatic 7-day pruning of old attachment blobs.
 - **Dot-only quota guardrail (`dot_only_mode: true`)** — forces `pure_reasoning` & `quota_policy: "dot_only"` by default so Dot answers inside its own conversational quota without silently draining your shared Codex / ChatGPT Work quota.
 - **True native multimodality** — send screenshots (`Ctrl+V` or `--clip`), photos, PDFs (including scanned PDFs!), `.docx`, `.xlsx`, `.pptx`, `.odt`, and code directly into Dot's native MCP vision (`type: "image"`).
-- **1-minute onboarding** — interactive setup wizard, built-in RU/EN Control Dashboard with live HTTPS tunnel self-test, 1-command client configs (`--write`), and native OS autostart.
+- **1-minute onboarding & VPN/TUN-friendly** — interactive setup wizard, built-in RU/EN Control Dashboard with live HTTPS tunnel self-test, out-of-the-box compatibility with **Fake-IP TUN VPNs** (sing-box / Clash / Nekoray) and OS system proxies, 1-command client configs (`--write`), and native OS autostart.
 
 | Bridge approach | Idle RAM | Active RAM | Dependencies | Browser tab needed? |
 |---|---:|---:|---|---|
@@ -64,6 +65,11 @@ cd dot-omni
 git clone https://github.com/HexCine/dot-omni.git
 cd dot-omni
 bash install.sh
+```
+```bash
+# Or install directly via pip (0 external packages):
+pip install git+https://github.com/HexCine/dot-omni.git
+dot-omni setup
 ```
 The wizard detects your OS, available tunnels (**Serveo SSH**, **Tailscale Funnel**, **Cloudflare Quick Tunnel**, or **OpenAI tunnel-client**), and installed AI clients, generates an SSH key for Serveo ($0 permanent subdomain), enables `dot_only_mode: true`, and prints your exact ChatGPT MCP URL.
 

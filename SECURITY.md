@@ -9,7 +9,9 @@
 3. **Standard Webhooks HMAC-SHA256 & SSRF protection:** Outbound event verification and delivery sign every body with `v1,<hmac-sha256>` (`webhook-id`, `webhook-timestamp`, `webhook-signature`), reject non-HTTPS or credentialed callback URLs, and pin direct HTTPS connections strictly to global public IP addresses (blocking `127.0.0.0/8`, RFC1918 private ranges, link-local, and loopback IPv6).
 4. **Loopback Dashboard CSRF defense:** `/dashboard/*` routes require an ephemeral per-process `X-Dot-Omni-Nonce` header and validate that any `Origin` header matches `http://127.0.0.1` / `http://localhost`. The persistent `api_key` is never embedded in HTML.
 5. **Opt-in read-only workspace sandbox:** Local filesystem tools (`dot_workspace_list`, `dot_workspace_read`, `dot_workspace_search`) are **disabled by default** (`workspace_roots: []`). When explicitly enabled for specific folders, `WorkspaceSandbox` enforces `Path.resolve().is_relative_to(root)` containment (blocking `..` and escaping symlinks), read-only access, 1 MB file limits, and a built-in denylist blocking `.env*`, `*.pem`, `*.key`, `*secret*`, `*credential*`, SSH keys, `config.json`, `dot.json`, and binaries.
-6. **Secrets stay out of git:** Runtime keys, `dot_secret_path`, and SQLite state live exclusively under `~/.dot-omni/` (outside the repository).
+6. **Zip/XML decompression bounds:** Pure-stdlib Office extraction (`.docx`, `.xlsx`, `.pptx`, `.odt`) enforces strict uncompressed entry (`<= 16 MB`) and cumulative (`<= 32 MB`) size caps before reading ZIP members into memory.
+7. **POSIX secret file permissions (`0700` / `0600`):** On Linux and macOS, `~/.dot-omni/` is restricted to `0700` and `config.json`, `dot.json`, and `dot_omni.sqlite3` are restricted to `0600` so other local OS users cannot read tokens or webhook secrets.
+8. **Secrets stay out of git:** Runtime keys, `dot_secret_path`, and SQLite state live exclusively under `~/.dot-omni/` (outside the repository).
 
 ## Reporting a Vulnerability
 

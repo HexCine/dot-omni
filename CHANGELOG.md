@@ -2,6 +2,16 @@
 
 All notable changes to `dot-omni` are documented here.
 
+## [0.4.1] - 2026-12-26
+
+### Fixed & Hardened
+- **Fake-IP TUN & OS System Proxy compatibility:** Outbound webhook delivery and public tunnel self-tests now work out of the box with Fake-IP TUN VPN adapters (`198.18.0.0/15` on verified public TLS domains, e.g. sing-box, Clash, Mihomo, Nekoray, Shadowrocket) and Windows/macOS OS system HTTPS proxies (`urllib.request.getproxies()`), while keeping raw IP literals and all LAN/loopback/metadata SSRF ranges strictly blocked.
+- **MCP Streamable-HTTP & JSON-RPC 2.0 compliance:** `GET /mcp` now returns `405 Method Not Allowed` (`Allow: POST, DELETE, OPTIONS`) per the MCP 2025-03-26 specification; `/mcp` and `/dot/mcp` now support JSON-RPC 2.0 batch arrays; malformed non-integer tool arguments degrade gracefully.
+- **Clean multi-turn thread history:** `tasks.prompt` in SQLite now stores the clean user message without recursively nesting `[Previous turns...]` headers across turns.
+- **Cross-platform zero-`pip` resilience & UTF-8 stdio:** Generated MCP client configs and OS autostart units (Windows `.cmd`, XML-escaped macOS `.plist`, space-quoted Linux `systemd`) automatically inject `PYTHONPATH` and `PYTHONUTF8=1`, and `mcp-stdio` forces UTF-8 pipes on Windows so Cyrillic/CJK/emoji never corrupt.
+- **Defense-in-depth security:** Bounded `.docx`/`.xlsx`/`.pptx`/`.odt` XML decompression (`<=16 MB` per entry, `<=32 MB` total) against zip bombs; restricted `/dashboard/selftest` to `/dot/mcp/<secret>` via no-redirect `https_post`; enforced `0700`/`0600` permissions on `~/.dot-omni` secrets on Linux & macOS; enforced LF line endings for `install.sh` via `.gitattributes`.
+- **Expanded offline QA suite:** 21 unit, cross-platform, concurrency-stress, and adversarial tests passing with zero warnings.
+
 ## [0.4.0] - 2026-12-26
 
 ### Added

@@ -10,11 +10,12 @@
 </p>
 
 <p align="center">
+  <a href="https://github.com/HexCine/dot-omni/releases/latest"><img src="https://img.shields.io/badge/Release-v0.4.1-f2efe9?style=flat-square" alt="Release v0.4.1" /></a>
   <img src="https://img.shields.io/badge/Python-3.11%2B-3776AB?style=flat-square&logo=python&logoColor=white" alt="Python 3.11+" />
   <img src="https://img.shields.io/badge/%D0%97%D0%B0%D0%B2%D0%B8%D1%81%D0%B8%D0%BC%D0%BE%D1%81%D1%82%D0%B8-0%20(stdlib)-3fb97a?style=flat-square" alt="0 зависимостей" />
   <img src="https://img.shields.io/badge/%D0%9E%D0%97%D0%A3%20%D0%B2%20%D0%BF%D1%80%D0%BE%D1%81%D1%82%D0%BE%D0%B5-~2%20%D0%9C%D0%91-e05a36?style=flat-square" alt="~2 МБ ОЗУ" />
   <img src="https://img.shields.io/badge/OpenAI%20API-%240-e6b44c?style=flat-square" alt="$0 API-кредитов" />
-  <img src="https://img.shields.io/badge/%D0%9F%D1%80%D0%BE%D1%82%D0%BE%D0%BA%D0%BE%D0%BB-Official%20MCP%20Events-6366f1?style=flat-square" alt="Official MCP Events" />
+  <img src="https://img.shields.io/badge/%D0%A2%D0%B5%D1%81%D1%82%D1%8B-21%2F21%20OK-3fb97a?style=flat-square" alt="21/21 тестов" />
   <img src="https://img.shields.io/badge/License-MIT-95a0b3?style=flat-square" alt="MIT License" />
 </p>
 
@@ -30,7 +31,7 @@
 - **Минимальная нагрузка (~2 МБ ОЗУ в простое)** — чистая стандартная библиотека Python 3.11+ и SQLite WAL, с автоочисткой старых бинарных вложений через 7 дней.
 - **Защита лимитов «только Dot» (`dot_only_mode: true`)** — по умолчанию принудительно передаёт `pure_reasoning` и `quota_policy: "dot_only"`, чтобы Dot отвечал строго в рамках собственной разговорной квоты и не тратил общий лимит Codex / ChatGPT Work.
 - **Настоящая мультимодальность** — передавайте скриншоты (`Ctrl+V` или `--clip`), фото, PDF (включая сканы!), `.docx`, `.xlsx`, `.pptx`, `.odt` и код прямо в нативное MCP-зрение Dot (`type: "image"`).
-- **Настройка за 1 минуту** — интерактивный мастер, встроенный RU/EN дашборд с живой проверкой HTTPS-туннеля, автопрописка клиентов (`--write`) и автозапуск в ОС.
+- **Настройка за 1 минуту и дружит с VPN / TUN из коробки** — интерактивный мастер, встроенный RU/EN дашборд с живой проверкой HTTPS-туннеля, работа из коробки с **Fake-IP TUN** (sing-box / Clash / Nekoray / Mihomo) и системным прокси ОС, автопрописка клиентов (`--write`) и автозапуск в ОС.
 
 | Подход | ОЗУ в простое | ОЗУ под нагрузкой | Зависимости | Нужна вкладка браузера? |
 |---|---:|---:|---|---|
@@ -64,6 +65,11 @@ cd dot-omni
 git clone https://github.com/HexCine/dot-omni.git
 cd dot-omni
 bash install.sh
+```
+```bash
+# Или установка напрямую через pip (0 сторонних пакетов):
+pip install git+https://github.com/HexCine/dot-omni.git
+dot-omni setup
 ```
 Мастер сам определит ОС, доступные туннели (**Serveo SSH**, **Tailscale Funnel**, **Cloudflare Quick Tunnel** или **OpenAI tunnel-client**) и установленные AI-клиенты, сгенерирует SSH-ключ для Serveo ($0 постоянный субдомен), включит `dot_only_mode: true` и выдаст готовую ссылку для ChatGPT.
 
