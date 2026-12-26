@@ -276,7 +276,7 @@ def client_snippet(target: str, cfg: dict) -> dict | str:
     mcp_entry = {
         "command": py,
         "args": ["-m", "dot_omni", "mcp-stdio"],
-        "env": {"PYTHONPATH": _repo_root()},
+        "env": {"PYTHONPATH": _repo_root(), "PYTHONUTF8": "1"},
     }
     if target in ("claude-desktop", "cursor", "windsurf", "orca", "cline"):
         return {"mcpServers": {"chatgpt-dot": mcp_entry}}

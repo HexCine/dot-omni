@@ -106,46 +106,67 @@ def normalize_attachments(raw_items: list | None, file_paths: list | None = None
     return out
 
 
+MAX_OFFICE_XML_ENTRY_BYTES = 16 * 1024 * 1024
+MAX_OFFICE_XML_TOTAL_BYTES = 32 * 1024 * 1024
+
+
 def extract_office_text(name: str, raw: bytes) -> str | None:
-    """Zero-dependency stdlib extractor for .docx, .xlsx, .pptx, and .odt."""
+    """Zero-dependency stdlib extractor for .docx, .xlsx, .pptx, and .odt with zip-bomb bounds."""
     low = name.lower()
     if not low.endswith((".docx", ".xlsx", ".pptx", ".odt")):
         return None
     try:
         with zipfile.ZipFile(io.BytesIO(raw)) as zf:
-            names = zf.namelist()
+            names = set(zf.namelist())
+            read_total = 0
+
+            def _safe_xml(member: str) -> ET.Element | None:
+                nonlocal read_total
+                info = zf.getinfo(member)
+                if info.file_size > MAX_OFFICE_XML_ENTRY_BYTES or (read_total + info.file_size) > MAX_OFFICE_XML_TOTAL_BYTES:
+                    return None
+                read_total += info.file_size
+                return ET.fromstring(zf.read(member))
+
             chunks: list[str] = []
             if low.endswith(".docx") and "word/document.xml" in names:
-                root = ET.fromstring(zf.read("word/document.xml"))
-                for p in root.iter():
-                    if p.tag.endswith("}p"):
-                        txt = "".join(t.text or "" for t in p.iter() if t.tag.endswith("}t"))
-                        if txt.strip():
-                            chunks.append(txt)
+                root = _safe_xml("word/document.xml")
+                if root is not None:
+                    for p in root.iter():
+                        if p.tag.endswith("}p"):
+                            txt = "".join(t.text or "" for t in p.iter() if t.tag.endswith("}t"))
+                            if txt.strip():
+                                chunks.append(txt)
             elif low.endswith(".odt") and "content.xml" in names:
-                root = ET.fromstring(zf.read("content.xml"))
-                chunks = [t.strip() for t in root.itertext() if t and t.strip()]
+                root = _safe_xml("content.xml")
+                if root is not None:
+                    chunks = [t.strip() for t in root.itertext() if t and t.strip()]
             elif low.endswith(".pptx"):
                 slides = sorted(
                     (n for n in names if n.startswith("ppt/slides/slide") and n.endswith(".xml")),
                     key=lambda s: int("".join(ch for ch in s if ch.isdigit()) or "0"),
                 )
                 for idx, sn in enumerate(slides[:30], 1):
-                    root = ET.fromstring(zf.read(sn))
+                    root = _safe_xml(sn)
+                    if root is None:
+                        break
                     texts = [t.text.strip() for t in root.iter() if t.tag.endswith("}t") and t.text and t.text.strip()]
                     if texts:
                         chunks.append(f"--- Slide {idx} ---\n" + " ".join(texts))
             elif low.endswith(".xlsx"):
                 shared: list[str] = []
                 if "xl/sharedStrings.xml" in names:
-                    sroot = ET.fromstring(zf.read("xl/sharedStrings.xml"))
-                    for si in sroot.iter():
-                        if si.tag.endswith("}si"):
-                            shared.append("".join(t.text or "" for t in si.iter() if t.tag.endswith("}t")))
+                    sroot = _safe_xml("xl/sharedStrings.xml")
+                    if sroot is not None:
+                        for si in sroot.iter():
+                            if si.tag.endswith("}si"):
+                                shared.append("".join(t.text or "" for t in si.iter() if t.tag.endswith("}t")))
                 sheets = sorted(n for n in names if n.startswith("xl/worksheets/sheet") and n.endswith(".xml"))
                 for sn in sheets[:6]:
+                    sroot = _safe_xml(sn)
+                    if sroot is None:
+                        break
                     chunks.append(f"--- {sn} ---")
-                    sroot = ET.fromstring(zf.read(sn))
                     for row in sroot.iter():
                         if row.tag.endswith("}row"):
                             vals = []

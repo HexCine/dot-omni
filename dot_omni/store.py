@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 import threading
 import time
@@ -21,8 +22,18 @@ class Store:
         self.path = Path(db_path)
         if str(db_path) != ":memory:":
             self.path.parent.mkdir(parents=True, exist_ok=True)
+            if os.name != "nt":
+                try:
+                    os.chmod(self.path.parent, 0o700)
+                except OSError:
+                    pass
         self._lock = threading.RLock()
         self.db = sqlite3.connect(str(db_path), check_same_thread=False, timeout=15)
+        if str(db_path) != ":memory:" and os.name != "nt" and self.path.exists():
+            try:
+                os.chmod(self.path, 0o600)
+            except OSError:
+                pass
         self.db.row_factory = sqlite3.Row
         with self._lock:
             self.db.execute("PRAGMA journal_mode=WAL")

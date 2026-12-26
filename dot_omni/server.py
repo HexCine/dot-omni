@@ -12,19 +12,24 @@ from __future__ import annotations
 import hmac
 import json
 import secrets
-import ssl
 import threading
 import time
-import urllib.error
-import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, unquote, urlsplit
 
 from . import __version__
 from .attachments import attachment_to_mcp_content, normalize_attachments
 from .dashboard import render_dashboard
-from .mcp_events import DEFAULT_CHANNEL, DOT_ONLY_INSTRUCTION, EventsBroker, EventsError, METHODS as EVENT_METHODS
+from .mcp_events import (
+    CallbackError,
+    DEFAULT_CHANNEL,
+    DOT_ONLY_INSTRUCTION,
+    EventsBroker,
+    EventsError,
+    METHODS as EVENT_METHODS,
+    https_post,
+)
 from .store import Store
 from .workspace import WorkspaceSandbox
 
@@ -489,44 +494,46 @@ CLIENT_SIDE_RESOURCE_TEMPLATES = [
 ]
 
 
+def _safe_int(val, default: int, lo: int, hi: int) -> int:
+    try:
+        n = int(val) if val is not None and not isinstance(val, bool) else default
+    except (ValueError, TypeError):
+        n = default
+    return max(lo, min(hi, n))
+
+
 def probe_public_tunnel(public_url: str, timeout: float = 8.0) -> dict:
-    """Send an MCP `initialize` probe to the configured public HTTPS tunnel URL to verify end-to-end reachability."""
+    """Send an SSRF-pinned, no-redirect MCP `initialize` probe to the configured public HTTPS tunnel URL."""
     url = (public_url or "").strip()
     if not url or "<" in url or not url.startswith("https://"):
         return {"ok": False, "url": url, "error": "No public HTTPS tunnel URL configured in config.json"}
     started = time.monotonic()
     payload = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}).encode("utf-8")
-    req = urllib.request.Request(
-        url,
-        data=payload,
-        headers={"Content-Type": "application/json", "User-Agent": f"dot-omni-selftest/{__version__}"},
-        method="POST",
-    )
+    headers = {"Content-Type": "application/json", "User-Agent": f"dot-omni-selftest/{__version__}"}
     try:
-        ctx = ssl.create_default_context()
-        with urllib.request.urlopen(req, timeout=timeout, context=ctx) as resp:
-            raw = resp.read().decode("utf-8", "replace")
-            elapsed_ms = int((time.monotonic() - started) * 1000)
-            parsed = json.loads(raw) if raw else {}
-            srv = ((parsed.get("result") or {}).get("serverInfo") or {})
-            ok = resp.status == 200 and srv.get("name") == "dot-omni"
-            return {
-                "ok": ok,
-                "status": resp.status,
-                "latency_ms": elapsed_ms,
-                "url": url,
-                "server_version": srv.get("version"),
-                "error": None if ok else f"Unexpected MCP response: {raw[:200]}",
-            }
-    except urllib.error.HTTPError as exc:
+        status, raw_bytes = https_post(url, payload, headers, timeout=max(2, int(timeout)))
+        elapsed_ms = int((time.monotonic() - started) * 1000)
+        raw = raw_bytes.decode("utf-8", "replace")
+        parsed = json.loads(raw) if raw and status == 200 else {}
+        srv = ((parsed.get("result") or {}).get("serverInfo") or {}) if isinstance(parsed, dict) else {}
+        ok = status == 200 and srv.get("name") == "dot-omni"
+        return {
+            "ok": ok,
+            "status": status,
+            "latency_ms": elapsed_ms,
+            "url": url,
+            "server_version": srv.get("version"),
+            "error": None if ok else (f"HTTP {status}: {raw[:180]}" if status != 200 else f"Unexpected MCP response: {raw[:180]}"),
+        }
+    except CallbackError as exc:
         return {
             "ok": False,
-            "status": exc.code,
+            "status": None,
             "latency_ms": int((time.monotonic() - started) * 1000),
             "url": url,
-            "error": f"HTTP {exc.code}: {exc.read().decode('utf-8', 'replace')[:180]}",
+            "error": f"Connection failed ({exc.reason})",
         }
-    except Exception as exc:
+    except ValueError as exc:
         return {
             "ok": False,
             "status": None,
@@ -562,7 +569,7 @@ class GatewayApp:
         self.tunnel_mode = tunnel_mode
         self.workspace = WorkspaceSandbox(workspace_roots)
         self.dashboard_nonce = secrets.token_urlsafe(24)
-        self._waiters: dict[str, threading.Event] = {}
+        self._waiters: dict[str, set[threading.Event]] = {}
         self._waiters_lock = threading.Lock()
 
     @property
@@ -583,15 +590,15 @@ class GatewayApp:
 
     def _notify_waiter(self, request_id: str) -> None:
         with self._waiters_lock:
-            ev = self._waiters.get(request_id)
-            if ev:
-                ev.set()
+            evs = list(self._waiters.get(request_id) or ())
+        for ev in evs:
+            ev.set()
 
     def wait_for_reply(self, request_id: str, timeout: float = 300.0) -> dict | None:
         deadline = time.monotonic() + timeout
         ev = threading.Event()
         with self._waiters_lock:
-            self._waiters[request_id] = ev
+            self._waiters.setdefault(request_id, set()).add(ev)
         try:
             while time.monotonic() < deadline:
                 task = self.store.get_task(request_id)
@@ -603,25 +610,45 @@ class GatewayApp:
             return self.store.get_task(request_id)
         finally:
             with self._waiters_lock:
-                if self._waiters.get(request_id) is ev:
-                    self._waiters.pop(request_id, None)
+                bucket = self._waiters.get(request_id)
+                if bucket is not None:
+                    bucket.discard(ev)
+                    if not bucket:
+                        self._waiters.pop(request_id, None)
 
-    def _compose_thread_prompt(self, prompt: str, thread_id: str, include_history: bool, system_prompt: str = "") -> str:
-        parts: list[str] = []
+    @staticmethod
+    def _strip_history_header(text: str) -> str:
+        s = (text or "").strip().replace("\r\n", "\n")
+        marker = "[Previous turns in thread '"
+        if s.startswith(marker):
+            parts = s.split("\n\n", 1)
+            if len(parts) == 2:
+                return parts[1].strip()
+        return s
+
+    def _compose_thread_prompt(self, prompt: str, thread_id: str, include_history: bool, system_prompt: str = "") -> tuple[str, str]:
+        """Return (stored_clean_prompt, dispatched_prompt_with_thread_context)."""
+        clean_parts: list[str] = []
         if system_prompt.strip():
-            parts.append(f"[Instructions]\n{system_prompt.strip()}")
+            clean_parts.append(f"[Instructions]\n{system_prompt.strip()}")
+        clean_parts.append(prompt.strip())
+        stored_prompt = "\n\n".join(clean_parts)
+
+        dispatch_parts: list[str] = []
+        if system_prompt.strip():
+            dispatch_parts.append(f"[Instructions]\n{system_prompt.strip()}")
         if thread_id and include_history:
             prior = [t for t in self.store.get_thread_history(thread_id, limit=6) if t.get("reply_status") == "replied"]
             if prior:
                 lines = [f"[Previous turns in thread '{thread_id}']"]
                 for turn in prior[-5:]:
-                    p_snip = (turn.get("prompt") or "").strip().replace("\r\n", "\n")
+                    p_snip = self._strip_history_header(turn.get("prompt") or "")
                     r_snip = (turn.get("reply") or "").strip().replace("\r\n", "\n")
                     lines.append(f"User: {p_snip[:500]}")
                     lines.append(f"Dot: {r_snip[:800]}")
-                parts.append("\n".join(lines))
-        parts.append(prompt.strip())
-        return "\n\n".join(parts)
+                dispatch_parts.append("\n".join(lines))
+        dispatch_parts.append(prompt.strip())
+        return stored_prompt, "\n\n".join(dispatch_parts)
 
     def submit_and_dispatch(
         self,
@@ -639,10 +666,10 @@ class GatewayApp:
         effort_hint: str = "",
         attachments: list[dict] | None = None,
     ) -> dict:
-        full_prompt = self._compose_thread_prompt(prompt, thread_id, include_history, system_prompt)
+        stored_prompt, dispatch_prompt = self._compose_thread_prompt(prompt, thread_id, include_history, system_prompt)
         eff_env = "pure_reasoning" if self.dot_only_mode else (environment or "auto")
         task, created = self.store.create_task(
-            full_prompt,
+            stored_prompt,
             channel=channel,
             subscription_id=subscription_id,
             thread_id=thread_id,
@@ -657,7 +684,7 @@ class GatewayApp:
             threading.Thread(
                 target=self.broker.dispatch_task,
                 args=(task,),
-                kwargs={"kind": "task", "subscription_id": subscription_id},
+                kwargs={"kind": "task", "dispatch_prompt": dispatch_prompt, "subscription_id": subscription_id},
                 daemon=True,
             ).start()
         return task
@@ -708,14 +735,17 @@ class GatewayApp:
         if method == "tools/list":
             return 200, {"jsonrpc": "2.0", "id": req_id, "result": {"tools": self._dot_tools_list()}}
         if method == "tools/call":
+            if not isinstance(params, dict):
+                return 200, {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32602, "message": "params must be an object"}}
             name = params.get("name")
-            args = params.get("arguments") or {}
+            raw_args = params.get("arguments")
+            args = raw_args if isinstance(raw_args, dict) else {}
             return 200, {"jsonrpc": "2.0", "id": req_id, "result": self._call_dot_tool(name, args)}
         return 200, {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32601, "message": f"Method not found: {method}"}}
 
     def _call_dot_tool(self, name: str, args: dict) -> dict:
         if name == "dot_poll_tasks":
-            limit = int(args.get("limit") or 10)
+            limit = _safe_int(args.get("limit"), 10, 1, 20)
             tasks = self.store.list_tasks(status="pending", limit=limit)
             return self._mcp_json({"pending": tasks})
         if name == "dot_get_task":
@@ -723,8 +753,20 @@ class GatewayApp:
             task = self.store.get_task(rid)
             if not task:
                 return self._mcp_json({"error": "Task not found"}, is_error=True)
+            task = dict(task)
+            if task.get("thread_id"):
+                prior = [
+                    {
+                        "request_id": t["request_id"],
+                        "prompt": t["prompt"][:800],
+                        "reply": (t["reply"] or "")[:1200],
+                    }
+                    for t in self.store.get_thread_history(task["thread_id"], limit=6)
+                    if t["request_id"] != rid and t.get("reply_status") == "replied"
+                ]
+                if prior:
+                    task["thread_history"] = prior
             if self.dot_only_mode:
-                task = dict(task)
                 task["environment"] = "pure_reasoning"
                 task["quota_policy"] = "dot_only"
                 if not str(task.get("prompt", "")).lstrip().startswith("Только внутри"):
@@ -751,7 +793,7 @@ class GatewayApp:
             tid = str(args.get("thread_id") or "").strip()
             if not tid:
                 return self._mcp_json({"error": "thread_id is required"}, is_error=True)
-            turns = self.store.get_thread_history(tid, limit=int(args.get("limit") or 10))
+            turns = self.store.get_thread_history(tid, limit=_safe_int(args.get("limit"), 10, 1, 30))
             compact = [
                 {
                     "request_id": t["request_id"],
@@ -768,7 +810,7 @@ class GatewayApp:
             q = str(args.get("query") or "").strip()
             if not q:
                 return self._mcp_json({"error": "query is required"}, is_error=True)
-            hits = self.store.search_tasks(q, limit=int(args.get("limit") or 10))
+            hits = self.store.search_tasks(q, limit=_safe_int(args.get("limit"), 10, 1, 25))
             compact = [
                 {
                     "request_id": t["request_id"],
@@ -812,20 +854,20 @@ class GatewayApp:
                 return self._mcp_json({"error": "Workspace read access is disabled by the owner"}, is_error=True)
             try:
                 if name == "dot_workspace_list":
-                    return self._mcp_json(self.workspace.list_files(str(args.get("subpath") or ""), int(args.get("max_entries") or 80)))
+                    return self._mcp_json(self.workspace.list_files(str(args.get("subpath") or ""), _safe_int(args.get("max_entries"), 80, 1, 200)))
                 if name == "dot_workspace_read":
                     return self._mcp_json(
                         self.workspace.read_file(
                             str(args.get("path") or ""),
-                            int(args.get("start_line") or 1),
-                            int(args.get("end_line") or 200),
+                            _safe_int(args.get("start_line"), 1, 1, 1_000_000),
+                            _safe_int(args.get("end_line"), 200, 1, 1_000_000),
                         )
                     )
                 return self._mcp_json(
                     self.workspace.search_text(
                         str(args.get("query") or ""),
                         str(args.get("subpath") or ""),
-                        int(args.get("max_matches") or 30),
+                        _safe_int(args.get("max_matches"), 30, 1, 60),
                     )
                 )
             except ValueError as exc:
@@ -877,8 +919,11 @@ class GatewayApp:
         if method == "tools/list":
             return 200, {"jsonrpc": "2.0", "id": req_id, "result": {"tools": CLIENT_SIDE_TOOLS}}
         if method == "tools/call":
+            if not isinstance(params, dict):
+                return 200, {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32602, "message": "params must be an object"}}
             name = params.get("name")
-            args = params.get("arguments") or {}
+            raw_args = params.get("arguments")
+            args = raw_args if isinstance(raw_args, dict) else {}
             return 200, {"jsonrpc": "2.0", "id": req_id, "result": self._call_client_tool(name, args)}
         return 200, {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32601, "message": f"Method not found: {method}"}}
 
@@ -898,7 +943,7 @@ class GatewayApp:
         elif uri == "dot-omni://threads":
             data = {"threads": self.store.list_threads(limit=30)}
         elif uri.startswith("dot-omni://tasks/"):
-            rid = uri[len("dot-omni://tasks/"):].strip("/")
+            rid = unquote(uri[len("dot-omni://tasks/"):].strip("/"))
             task = self.store.get_task(rid)
             if not task:
                 return None, f"Task not found: {rid}"
@@ -951,7 +996,7 @@ class GatewayApp:
             include_history = bool(args.get("include_history", True)) if thread_id else False
             system_prompt = str(args.get("system_prompt") or "")
             wait = bool(args.get("wait", True))
-            timeout = max(5, min(900, int(args.get("timeout_seconds") or 300)))
+            timeout = _safe_int(args.get("timeout_seconds"), 300, 5, 900)
             try:
                 atts = normalize_attachments(args.get("attachments"), args.get("file_paths"))
             except ValueError as exc:
@@ -991,7 +1036,7 @@ class GatewayApp:
             )
             thread_id = str(args.get("thread_id") or "").strip()
             wait = bool(args.get("wait", True))
-            timeout = max(5, min(900, int(args.get("timeout_seconds") or 300)))
+            timeout = _safe_int(args.get("timeout_seconds"), 300, 5, 900)
             try:
                 atts = normalize_attachments(args.get("attachments"), args.get("file_paths"))
             except ValueError as exc:
@@ -1014,7 +1059,7 @@ class GatewayApp:
                 return self._mcp_json({"error": "items must be a list of 1 to 5 prompts"}, is_error=True)
             channel = str(args.get("channel") or DEFAULT_CHANNEL)
             wait = bool(args.get("wait", True))
-            timeout = max(10, min(900, int(args.get("timeout_seconds") or 300)))
+            timeout = _safe_int(args.get("timeout_seconds"), 300, 10, 900)
             dispatched: list[tuple[str, dict]] = []
             for idx, item in enumerate(items, 1):
                 if not isinstance(item, dict) or not str(item.get("prompt") or "").strip():
@@ -1074,13 +1119,13 @@ class GatewayApp:
                 daemon=True,
             ).start()
             if bool(args.get("wait", False)):
-                timeout = max(5, min(900, int(args.get("timeout_seconds") or 300)))
+                timeout = _safe_int(args.get("timeout_seconds"), 300, 5, 900)
                 return self._mcp_json(self.wait_for_reply(rid, timeout=timeout))
             return self._mcp_json({"ok": True, "request_id": rid, "reply_status": "pending", "attachments_added": len(atts)})
 
         if name == "dots_thread_history":
             tid = str(args.get("thread_id") or "").strip()
-            limit = int(args.get("limit") or 20)
+            limit = _safe_int(args.get("limit"), 20, 1, 50)
             if not tid:
                 return self._mcp_json({"threads": self.store.list_threads(limit=limit)})
             return self._mcp_json({"thread_id": tid, "turns": self.store.get_thread_history(tid, limit=limit)})
@@ -1108,7 +1153,7 @@ class GatewayApp:
             q = str(args.get("query") or "").strip()
             if not q:
                 return self._mcp_json({"error": "query is required"}, is_error=True)
-            hits = self.store.search_tasks(q, limit=int(args.get("limit") or 15))
+            hits = self.store.search_tasks(q, limit=_safe_int(args.get("limit"), 15, 1, 50))
             return self._mcp_json({"query": q, "count": len(hits), "tasks": hits})
 
         if name == "dots_cancel":
@@ -1119,7 +1164,7 @@ class GatewayApp:
             return self._mcp_json({"ok": ok, "request_id": rid})
 
         if name == "dots_list":
-            limit = int(args.get("limit") or 20)
+            limit = _safe_int(args.get("limit"), 20, 1, 50)
             tid = str(args.get("thread_id") or "").strip() or None
             st = str(args.get("status") or "").strip() or None
             return self._mcp_json({
@@ -1156,7 +1201,7 @@ def make_server(app: GatewayApp, host: str = "127.0.0.1", port: int = 8765) -> T
         def log_message(self, fmt, *args):
             pass
 
-        def _send_json(self, status: int, data: dict | None, extra_headers: dict[str, str] | None = None):
+        def _send_json(self, status: int, data: dict | list | None, extra_headers: dict[str, str] | None = None):
             if data is None:
                 self.send_response(status)
                 for k, v in (extra_headers or {}).items():
@@ -1192,22 +1237,61 @@ def make_server(app: GatewayApp, host: str = "127.0.0.1", port: int = 8765) -> T
             self.end_headers()
             self.wfile.write(raw)
 
-        def _read_json(self) -> dict | None:
+        def _read_json_any(self) -> tuple[bool, object]:
             try:
                 length = int(self.headers.get("Content-Length") or "0")
             except ValueError:
                 self._send_json(400, {"error": "Invalid Content-Length"})
-                return None
+                return False, None
             if length < 0 or length > MAX_HTTP_BODY:
                 self._send_json(413, {"error": "Body too large"})
-                return None
+                return False, None
             raw = self.rfile.read(length) if length else b"{}"
             try:
-                val = json.loads(raw.decode("utf-8"))
-                return val if isinstance(val, dict) else None
+                return True, json.loads(raw.decode("utf-8"))
             except ValueError:
                 self._send_json(400, {"error": "Invalid JSON"})
+                return False, None
+
+        def _read_json_object(self) -> dict | None:
+            ok, val = self._read_json_any()
+            if not ok:
                 return None
+            if not isinstance(val, dict):
+                self._send_json(400, {"error": "JSON object expected"})
+                return None
+            return val
+
+        def _dispatch_mcp_payload(self, val: object, handler_fn, session_prefix: str) -> None:
+            if isinstance(val, dict):
+                method = val.get("method")
+                status, res = handler_fn(val)
+                extra = {}
+                if method == "initialize":
+                    extra["Mcp-Session-Id"] = self.headers.get("Mcp-Session-Id") or f"{session_prefix}_{secrets.token_hex(8)}"
+                self._send_json(status, res, extra_headers=extra)
+                return
+            if isinstance(val, list):
+                if not val:
+                    self._send_json(200, {"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "Invalid Request: empty batch"}})
+                    return
+                responses = []
+                extra = {}
+                for item in val:
+                    if not isinstance(item, dict):
+                        responses.append({"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "Invalid Request"}})
+                        continue
+                    if item.get("method") == "initialize":
+                        extra["Mcp-Session-Id"] = self.headers.get("Mcp-Session-Id") or f"{session_prefix}_{secrets.token_hex(8)}"
+                    st, r = handler_fn(item)
+                    if st != 202 and r is not None:
+                        responses.append(r)
+                if not responses:
+                    self._send_json(202, None, extra_headers=extra)
+                else:
+                    self._send_json(200, responses, extra_headers=extra)
+                return
+            self._send_json(200, {"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "Invalid Request"}})
 
         def _is_proxied_request(self) -> bool:
             if self.headers.get("CF-Connecting-IP") or self.headers.get("Cf-Ray") or self.headers.get("X-Forwarded-For") or self.headers.get("X-Forwarded-Host"):
@@ -1258,6 +1342,13 @@ def make_server(app: GatewayApp, host: str = "127.0.0.1", port: int = 8765) -> T
                 return
             if is_proxied:
                 self._send_json(403, {"error": "Local endpoint not exposed through public tunnel"})
+                return
+            if path in ("/mcp", "/mcp/"):
+                # MCP Streamable-HTTP spec requires 405 Method Not Allowed when server-initiated GET SSE stream is not offered
+                self.send_response(405)
+                self.send_header("Allow", "POST, DELETE, OPTIONS")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
                 return
             if path == "/health":
                 subs = app.store.public_subscriptions()
@@ -1335,7 +1426,7 @@ def make_server(app: GatewayApp, host: str = "127.0.0.1", port: int = 8765) -> T
                 if not app.check_bearer(self.headers.get("Authorization")):
                     self._send_json(401, {"error": "Unauthorized"})
                     return
-                tid = path[len("/api/threads/"):].strip("/")
+                tid = unquote(path[len("/api/threads/"):].strip("/"))
                 self._send_json(200, {"thread_id": tid, "turns": app.store.get_thread_history(tid, limit=50)})
                 return
             if path == "/api/search":
@@ -1349,7 +1440,7 @@ def make_server(app: GatewayApp, host: str = "127.0.0.1", port: int = 8765) -> T
                 if not app.check_bearer(self.headers.get("Authorization")):
                     self._send_json(401, {"error": "Unauthorized"})
                     return
-                rid = path[len("/api/messages/"):].strip("/")
+                rid = unquote(path[len("/api/messages/"):].strip("/"))
                 task = app.store.get_task(rid)
                 if not task:
                     self._send_json(404, {"error": "Not found"})
@@ -1364,25 +1455,30 @@ def make_server(app: GatewayApp, host: str = "127.0.0.1", port: int = 8765) -> T
 
             # 1. Official ChatGPT Dot MCP endpoint
             if app.matches_dot_mcp_path(path, is_proxied=is_proxied):
-                body = self._read_json()
-                if body is None:
+                ok, val = self._read_json_any()
+                if not ok:
                     return
-                method = body.get("method")
-                status, res = app.handle_dot_mcp(body)
-                if method != "server/discover":
-                    err_info = f" err={res['error']}" if isinstance(res, dict) and res.get("error") else ""
-                    print(f"[dot-omni] POST /dot/mcp (proxied={is_proxied}) method={method} -> {status}{err_info}", flush=True)
-                extra = {}
-                if method == "initialize":
-                    extra["Mcp-Session-Id"] = self.headers.get("Mcp-Session-Id") or f"domni_{secrets.token_hex(8)}"
-                self._send_json(status, res, extra_headers=extra)
+                if isinstance(val, dict) and val.get("method") != "server/discover":
+                    print(f"[dot-omni] POST /dot/mcp (proxied={is_proxied}) method={val.get('method')}", flush=True)
+                self._dispatch_mcp_payload(val, app.handle_dot_mcp, "domni")
                 return
 
             if is_proxied:
                 self._send_json(403, {"error": "Local endpoint not exposed through public tunnel"})
                 return
 
-            body = self._read_json()
+            # 2. Local Client Streamable-HTTP MCP endpoint (supports single object and JSON-RPC 2.0 batch list)
+            if path in ("/mcp", "/mcp/"):
+                if not app.allow_unauth_client_mcp and not app.check_bearer(self.headers.get("Authorization")):
+                    self._send_json(401, {"error": "Unauthorized"})
+                    return
+                ok, val = self._read_json_any()
+                if not ok:
+                    return
+                self._dispatch_mcp_payload(val, app.handle_client_mcp, "domni_cli")
+                return
+
+            body = self._read_json_object()
             if body is None:
                 return
 
@@ -1427,19 +1523,12 @@ def make_server(app: GatewayApp, host: str = "127.0.0.1", port: int = 8765) -> T
                     self._send_json(403, {"error": "Invalid dashboard nonce or origin"})
                     return
                 target_url = str(body.get("url") or app.public_dot_mcp_url).strip()
+                if target_url:
+                    tp = urlsplit(target_url).path.rstrip("/")
+                    if not app.matches_dot_mcp_path(tp, is_proxied=True):
+                        self._send_json(400, {"ok": False, "url": target_url, "error": "Self-test URL must end with /dot/mcp/<dot_secret_path>"})
+                        return
                 self._send_json(200, probe_public_tunnel(target_url))
-                return
-
-            # 2. Local Client Streamable-HTTP MCP endpoint
-            if path in ("/mcp", "/mcp/"):
-                if not app.allow_unauth_client_mcp and not app.check_bearer(self.headers.get("Authorization")):
-                    self._send_json(401, {"error": "Unauthorized"})
-                    return
-                status, res = app.handle_client_mcp(body)
-                extra = {}
-                if body.get("method") == "initialize":
-                    extra["Mcp-Session-Id"] = self.headers.get("Mcp-Session-Id") or f"domni_cli_{secrets.token_hex(8)}"
-                self._send_json(status, res, extra_headers=extra)
                 return
 
             # All local control / API routes require Bearer token
@@ -1482,7 +1571,7 @@ def make_server(app: GatewayApp, host: str = "127.0.0.1", port: int = 8765) -> T
                 return
 
             if path.startswith("/api/messages/") and path.endswith("/cancel"):
-                rid = path[len("/api/messages/"):-len("/cancel")].strip("/")
+                rid = unquote(path[len("/api/messages/"):-len("/cancel")].strip("/"))
                 ok = app.store.cancel_task(rid)
                 if ok:
                     app._notify_waiter(rid)
@@ -1495,7 +1584,7 @@ def make_server(app: GatewayApp, host: str = "127.0.0.1", port: int = 8765) -> T
                 model = str(body.get("model") or "dot-auto")
                 env = MODEL_TO_ENV.get(model, "auto")
                 stream = bool(body.get("stream", False))
-                timeout = max(10, min(900, int(body.get("timeout_seconds") or 300)))
+                timeout = _safe_int(body.get("timeout_seconds"), 300, 10, 900)
                 thread_id = str(self.headers.get("X-Dot-Thread-Id") or body.get("user") or "").strip()
                 lines = []
                 oai_atts = []

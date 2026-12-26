@@ -529,7 +529,7 @@ class DotOmniTests(unittest.TestCase):
             self.assertEqual(t1["reply_status"], "replied")
             self.assertEqual(t1["files"][0]["name"], "summary.md")
 
-            # 2) Turn 2 in same thread automatically includes Turn 1 history!
+            # 2) Turn 2 in same thread keeps clean stored prompt while dispatching Turn 1 history to Dot!
             _, r2 = http_json(
                 f"{self.base}/mcp",
                 {
@@ -540,8 +540,10 @@ class DotOmniTests(unittest.TestCase):
                 },
             )
             t2 = json.loads(r2["result"]["content"][0]["text"])
-            self.assertIn("Previous turns in thread 'arch-review'", t2["prompt"])
-            self.assertIn("First question about SQLite WAL", t2["prompt"])
+            self.assertEqual(t2["prompt"], "Second follow-up question")
+            dispatched_t2_text = next(p["data"]["text"] for _, p, _ in self.posted_webhooks if p["data"]["request_id"] == t2["request_id"])
+            self.assertIn("Previous turns in thread 'arch-review'", dispatched_t2_text)
+            self.assertIn("First question about SQLite WAL", dispatched_t2_text)
 
             # 3) dots_thread_history & dot_get_thread_history & dots_search
             _, th = http_json(

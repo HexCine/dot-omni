@@ -12,6 +12,7 @@ import sys
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import webbrowser
 from pathlib import Path
@@ -41,8 +42,17 @@ def config_path(home: Path) -> Path:
     return home / "config.json"
 
 
+def _chmod_private(path: Path, mode: int = 0o600) -> None:
+    if os.name != "nt":
+        try:
+            os.chmod(path, mode)
+        except OSError:
+            pass
+
+
 def ensure_config(home: Path, host: str = "127.0.0.1", port: int = 8765) -> dict:
     home.mkdir(parents=True, exist_ok=True)
+    _chmod_private(home, 0o700)
     cfg_file = config_path(home)
     if cfg_file.exists():
         cfg = json.loads(cfg_file.read_text(encoding="utf-8-sig"))
@@ -58,6 +68,7 @@ def ensure_config(home: Path, host: str = "127.0.0.1", port: int = 8765) -> dict
             changed = True
         if changed:
             cfg_file.write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
+        _chmod_private(cfg_file, 0o600)
         return cfg
     cfg = {
         "host": host,
@@ -71,11 +82,14 @@ def ensure_config(home: Path, host: str = "127.0.0.1", port: int = 8765) -> dict
         "workspace_roots": [],
     }
     cfg_file.write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
+    _chmod_private(cfg_file, 0o600)
     return cfg
 
 
 def _save_config(home: Path, cfg: dict) -> None:
-    config_path(home).write_text(json.dumps(cfg, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    cfg_file = config_path(home)
+    cfg_file.write_text(json.dumps(cfg, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    _chmod_private(cfg_file, 0o600)
 
 
 def _api(cfg: dict, path: str, body: dict | None = None, timeout: int = 15) -> dict:
@@ -542,14 +556,14 @@ def main(argv: list[str] | None = None) -> int:
 
     if cmd == "status":
         if args.request_id:
-            res = _api(cfg, f"/api/messages/{args.request_id}")
+            res = _api(cfg, f"/api/messages/{urllib.parse.quote(args.request_id, safe='')}")
         else:
             res = _api(cfg, "/api/tasks")
         print(json.dumps(res, ensure_ascii=False, indent=2))
         return 0
 
     if cmd == "cancel":
-        res = _api(cfg, f"/api/messages/{args.request_id}/cancel", {})
+        res = _api(cfg, f"/api/messages/{urllib.parse.quote(args.request_id, safe='')}/cancel", {})
         print(json.dumps(res, ensure_ascii=False, indent=2))
         return 0
 
@@ -652,13 +666,13 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"Switched to thread '{thread_id}'.")
                 continue
             if line == "/history":
-                h = _api(cfg, f"/api/threads/{thread_id}")
+                h = _api(cfg, f"/api/threads/{urllib.parse.quote(thread_id, safe='')}")
                 for idx, t in enumerate(h.get("turns") or [], 1):
                     print(f"--- Turn {idx} ({t['request_id']}) ---\nYou: {t['prompt'][:200]}\nDot: {(t['reply'] or '')[:300]}")
                 continue
             if line.startswith("/export "):
                 out_p = Path(line[8:].strip().strip('"'))
-                h = _api(cfg, f"/api/threads/{thread_id}")
+                h = _api(cfg, f"/api/threads/{urllib.parse.quote(thread_id, safe='')}")
                 md = _render_markdown_export(f"Dot Thread: {thread_id}", h.get("turns") or [])
                 out_p.write_text(md, encoding="utf-8")
                 print(f"Exported to {out_p}")
@@ -714,6 +728,7 @@ def main(argv: list[str] | None = None) -> int:
         args.bb_dir.mkdir(parents=True, exist_ok=True)
         out = args.bb_dir / "dot.json"
         out.write_text(json.dumps({"api_key": cfg["api_key"], "subscription_id": sub_id}, indent=2) + "\n", encoding="utf-8")
+        _chmod_private(out, 0o600)
         print(f"BB dot-launcher configured: {out} (subscription_id={sub_id})")
         print("Verify with: bb provider models personal-dot")
         return 0

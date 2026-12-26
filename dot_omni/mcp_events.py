@@ -145,6 +145,17 @@ def sign(secret: str, msg_id: str, timestamp: str, body: bytes) -> str:
     return "v1," + base64.b64encode(mac.digest()).decode("ascii")
 
 
+def _is_blocked_hostname(hostname: str) -> bool:
+    h = (hostname or "").strip().lower().rstrip(".")
+    if not h or "." not in h:
+        return True
+    if h == "localhost" or h.endswith((".localhost", ".local", ".internal", ".home.arpa")):
+        return True
+    if h in ("host.docker.internal", "gateway.docker.internal", "metadata.google.internal"):
+        return True
+    return False
+
+
 def check_url(url: str):
     if not isinstance(url, str) or not 0 < len(url) <= MAX_URL_CHARS:
         raise ValueError("callback URL missing or too long")
@@ -209,12 +220,13 @@ def https_post(url: str, body: bytes, headers: dict[str, str], resolve=socket.ge
     if eff_proxy:
         p = urlsplit(eff_proxy)
         if p.scheme in ("http", "https") and p.hostname:
-            # Still validate target hostname is not a local/private IP literal
+            # Block local/internal hostnames and private IP literals even when routing via proxy
             try:
                 if not public_address(parts.hostname):
                     raise CallbackError("connection_refused")
             except ValueError:
-                pass  # domain name; resolved remotely by proxy
+                if _is_blocked_hostname(parts.hostname):
+                    raise CallbackError("connection_refused") from None
             conn = http.client.HTTPSConnection(p.hostname, p.port or 8080, timeout=timeout, context=context)
             try:
                 conn.set_tunnel(parts.hostname, port)
@@ -445,7 +457,15 @@ class EventsBroker:
         if not isinstance(echoed, str) or not hmac.compare_digest(echoed.encode("utf-8"), challenge.encode("utf-8")):
             raise EventsError(CALLBACK_ERROR, "Callback verification failed", {"reason": "challenge_failed"})
 
-    def dispatch_task(self, task: dict, *, kind: str = "task", followup_text: str = "", subscription_id: str | None = None) -> list[dict]:
+    def dispatch_task(
+        self,
+        task: dict,
+        *,
+        kind: str = "task",
+        followup_text: str = "",
+        dispatch_prompt: str = "",
+        subscription_id: str | None = None,
+    ) -> list[dict]:
         channel = task.get("channel") or DEFAULT_CHANNEL
         subs = self.store.active_subscriptions(event_name=EVENT_TASK_CREATED, channel=channel, now=self.clock())
         if subscription_id:
@@ -461,7 +481,8 @@ class EventsBroker:
             )
             return []
 
-        event, body = _bounded_event(task, kind=kind, followup_text=followup_text, dot_only_mode=self.dot_only_mode)
+        eff_task = {**task, "prompt": dispatch_prompt} if dispatch_prompt else task
+        event, body = _bounded_event(eff_task, kind=kind, followup_text=followup_text, dot_only_mode=self.dot_only_mode)
         outcomes = []
         any_ok = False
         for sub in subs:

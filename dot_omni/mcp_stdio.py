@@ -1,5 +1,5 @@
 """Stdio JSON-RPC 2.0 MCP bridge for desktop MCP clients (Claude Desktop, Cursor, Windsurf, Orca, Cline).
-Forwards MCP tool calls over loopback HTTP to a running `dot-omni serve` instance (`http://127.0.0.1:8765/mcp`).
+Forwards MCP tool calls over loopback HTTP to a running `dot-omni` instance (`http://127.0.0.1:8765/mcp`).
 """
 from __future__ import annotations
 
@@ -10,6 +10,14 @@ import urllib.request
 
 
 def run_stdio_bridge(mcp_url: str, api_key: str = "") -> int:
+    # Force UTF-8 on stdio pipes so non-ASCII prompts/replies (Cyrillic, CJK, emoji) never corrupt on Windows
+    for stream in (sys.stdin, sys.stdout):
+        if hasattr(stream, "reconfigure"):
+            try:
+                stream.reconfigure(encoding="utf-8", errors="replace")
+            except Exception:
+                pass
+
     headers = {"Content-Type": "application/json"}
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"

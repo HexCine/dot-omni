@@ -263,7 +263,7 @@ function getSnippets() {
         "chatgpt-dot": {
           command: BOOT.pythonBin || "python3",
           args: ["-m", "dot_omni", "mcp-stdio"],
-          env: { PYTHONPATH: BOOT.repoRoot || "" }
+          env: { PYTHONPATH: BOOT.repoRoot || "", PYTHONUTF8: "1" }
         }
       }
     }, null, 2),

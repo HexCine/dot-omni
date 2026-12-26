@@ -21,11 +21,19 @@ import zipfile
 from pathlib import Path
 from unittest.mock import patch
 
-from dot_omni.attachments import attachment_to_mcp_content, normalize_attachments
+from dot_omni.attachments import MAX_OFFICE_XML_ENTRY_BYTES, attachment_to_mcp_content, extract_office_text, normalize_attachments
 from dot_omni.cli import ensure_config, main as cli_main
 from dot_omni.dashboard import render_dashboard
-from dot_omni.mcp_events import EVENT_TASK_CREATED, MAX_EVENT_BYTES, EventsBroker, _bounded_event, sign
-from dot_omni.server import GatewayApp, make_server
+from dot_omni.mcp_events import (
+    CallbackError,
+    EVENT_TASK_CREATED,
+    MAX_EVENT_BYTES,
+    EventsBroker,
+    _bounded_event,
+    https_post,
+)
+from dot_omni.mcp_stdio import run_stdio_bridge
+from dot_omni.server import GatewayApp, make_server, probe_public_tunnel
 from dot_omni.setup_wizard import connect_client, manage_autostart
 from dot_omni.store import Store
 from dot_omni.workspace import WorkspaceSandbox
@@ -332,6 +340,174 @@ class CrossPlatformTests(unittest.TestCase):
             r_ask = run_cli("ask", "hello")
             self.assertNotEqual(r_ask.returncode, 0)
             self.assertIn("unreachable", (r_ask.stderr + r_ask.stdout).lower())
+
+    def test_mcp_streamable_http_405_jsonrpc_batch_and_malformed_args(self):
+        with tempfile.TemporaryDirectory() as td:
+            store = Store(Path(td) / "proto.sqlite3")
+            broker = EventsBroker(store, post=lambda *a, **k: (200, b"{}"), sleep=lambda _: None)
+            app = GatewayApp(store, broker, "domni_proto", dot_secret_path="sec_proto")
+            httpd = make_server(app, host="127.0.0.1", port=0)
+            base = f"http://127.0.0.1:{httpd.server_address[1]}"
+            srv = threading.Thread(target=httpd.serve_forever, daemon=True)
+            srv.start()
+            try:
+                # 1) GET /mcp MUST return 405 Method Not Allowed (MCP Streamable-HTTP spec)
+                with self.assertRaises(urllib.error.HTTPError) as ctx:
+                    _http_json(f"{base}/mcp")
+                self.assertEqual(ctx.exception.code, 405)
+                self.assertIn("POST", ctx.exception.headers.get("Allow", ""))
+                ctx.exception.close()
+
+                # 2) JSON-RPC 2.0 batch request on /mcp (notification + ping + tools/list)
+                st, batch_res = _http_json(
+                    f"{base}/mcp",
+                    [
+                        {"jsonrpc": "2.0", "method": "notifications/initialized"},
+                        {"jsonrpc": "2.0", "id": 101, "method": "ping", "params": {}},
+                        {"jsonrpc": "2.0", "id": 102, "method": "tools/list", "params": {}},
+                    ],
+                )
+                self.assertEqual(st, 200)
+                self.assertIsInstance(batch_res, list)
+                self.assertEqual(len(batch_res), 2)
+                self.assertEqual(batch_res[0]["id"], 101)
+                self.assertEqual(batch_res[1]["id"], 102)
+
+                # Empty batch [] returns JSON-RPC -32600 Invalid Request
+                _, empty_batch = _http_json(f"{base}/mcp", [])
+                self.assertEqual(empty_batch["error"]["code"], -32600)
+
+                # Non-dict JSON on /api/messages returns HTTP 400 (never closes connection with 0 bytes!)
+                with self.assertRaises(urllib.error.HTTPError) as ctx_arr:
+                    _http_json(f"{base}/api/messages", ["not", "an", "object"], headers={"Authorization": "Bearer domni_proto"})
+                self.assertEqual(ctx_arr.exception.code, 400)
+                ctx_arr.exception.close()
+
+                # 3) Malformed tool arguments ("limit": "abc", "arguments": "not-dict") never crash
+                st_bad, res_bad = _http_json(
+                    f"{base}/mcp",
+                    {"jsonrpc": "2.0", "id": 103, "method": "tools/call", "params": {"name": "dots_list", "arguments": {"limit": "not_an_int"}}},
+                )
+                self.assertEqual(st_bad, 200)
+                self.assertIn("tasks", json.loads(res_bad["result"]["content"][0]["text"]))
+
+                st_bad2, res_bad2 = _http_json(
+                    f"{base}/mcp",
+                    {"jsonrpc": "2.0", "id": 104, "method": "tools/call", "params": {"name": "dots_list", "arguments": "wrong"}},
+                )
+                self.assertEqual(st_bad2, 200)
+                self.assertIn("tasks", json.loads(res_bad2["result"]["content"][0]["text"]))
+
+                # 4) Cyrillic & space-containing thread_id via URL-encoded /api/threads/<tid>
+                from urllib.parse import quote
+                tricky_tid = "мой проект #1 / UI"
+                store.create_task("Привет, проверь макет", thread_id=tricky_tid)
+                st_th, res_th = _http_json(
+                    f"{base}/api/threads/{quote(tricky_tid, safe='')}",
+                    headers={"Authorization": "Bearer domni_proto"},
+                )
+                self.assertEqual(st_th, 200)
+                self.assertEqual(res_th["thread_id"], tricky_tid)
+                self.assertEqual(len(res_th["turns"]), 1)
+
+                # 5) mcp-stdio UTF-8 roundtrip with Cyrillic & emoji
+                req_line = json.dumps({"jsonrpc": "2.0", "id": 88, "method": "prompts/get", "params": {"name": "ask-dot", "arguments": {"question": "Привет 🚀 — всё ок?"}}}, ensure_ascii=False) + "\n"
+                fake_in = io.StringIO(req_line)
+                fake_out = io.StringIO()
+                with patch("sys.stdin", fake_in), patch("sys.stdout", fake_out):
+                    self.assertEqual(run_stdio_bridge(f"{base}/mcp", "domni_proto"), 0)
+                self.assertIn("Привет 🚀", fake_out.getvalue())
+            finally:
+                httpd.shutdown()
+                httpd.server_close()
+                store.close()
+
+    def test_ssrf_proxy_hostname_guard_selftest_restriction_and_zip_bomb(self):
+        # 1) Proxy SSRF guard blocks localhost, internal, and private IP targets BEFORE connecting to proxy
+        for blocked_url in (
+            "https://localhost/cb",
+            "https://api.localhost/cb",
+            "https://metadata.google.internal/cb",
+            "https://host.docker.internal/cb",
+            "https://intranet/cb",
+            "https://192.168.1.50/cb",
+            "https://127.0.0.1/cb",
+        ):
+            with self.assertRaises(CallbackError):
+                https_post(blocked_url, b"{}", {}, proxy_url="http://127.0.0.1:9")
+
+        # probe_public_tunnel blocks private/localhost URLs too
+        self.assertFalse(probe_public_tunnel("https://127.0.0.1:8765/dot/mcp/sec")["ok"])
+        self.assertFalse(probe_public_tunnel("https://localhost/dot/mcp/sec")["ok"])
+
+        # 2) /dashboard/selftest rejects arbitrary URLs not matching /dot/mcp/<secret>
+        with tempfile.TemporaryDirectory() as td:
+            store = Store(Path(td) / "sec.sqlite3")
+            broker = EventsBroker(store, post=lambda *a, **k: (200, b"{}"))
+            app = GatewayApp(store, broker, "domni_sec", dot_secret_path="real_secret_123")
+            httpd = make_server(app, host="127.0.0.1", port=0)
+            base = f"http://127.0.0.1:{httpd.server_address[1]}"
+            srv = threading.Thread(target=httpd.serve_forever, daemon=True)
+            srv.start()
+            try:
+                with self.assertRaises(urllib.error.HTTPError) as ctx:
+                    _http_json(
+                        f"{base}/dashboard/selftest",
+                        {"url": "https://example.com/arbitrary"},
+                        headers={"X-Dot-Omni-Nonce": app.dashboard_nonce},
+                    )
+                self.assertEqual(ctx.exception.code, 400)
+                ctx.exception.close()
+            finally:
+                httpd.shutdown()
+                httpd.server_close()
+                store.close()
+
+        # 3) Zip-bomb bound: an entry advertising > MAX_OFFICE_XML_ENTRY_BYTES is safely skipped without reading
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr("word/document.xml", "<w:document xmlns:w='urn:w'><w:p><w:t> Bomb </w:t></w:p></w:document>")
+        raw_zip = buf.getvalue()
+        orig_getinfo = zipfile.ZipFile.getinfo
+
+        def fake_getinfo(self_zf, name):
+            info = orig_getinfo(self_zf, name)
+            info.file_size = MAX_OFFICE_XML_ENTRY_BYTES + 1024
+            return info
+
+        with patch.object(zipfile.ZipFile, "getinfo", fake_getinfo):
+            self.assertIsNone(extract_office_text("bomb.docx", raw_zip))
+
+    def test_simultaneous_multi_waiters_both_wake_immediately(self):
+        with tempfile.TemporaryDirectory() as td:
+            store = Store(Path(td) / "wait.sqlite3")
+            broker = EventsBroker(store, post=lambda *a, **k: (200, b"{}"))
+            app = GatewayApp(store, broker, "domni_wait", dot_secret_path="sec_wait")
+            try:
+                task, _ = store.create_task("Shared wait test")
+                rid = task["request_id"]
+                woke_times: list[float] = []
+
+                def waiter():
+                    t0 = time.monotonic()
+                    res = app.wait_for_reply(rid, timeout=5.0)
+                    if res and res["reply_status"] == "replied":
+                        woke_times.append(time.monotonic() - t0)
+
+                t1 = threading.Thread(target=waiter)
+                t2 = threading.Thread(target=waiter)
+                t1.start()
+                t2.start()
+                time.sleep(0.08)
+                store.complete_task(rid, "Instant wake!")
+                app._notify_waiter(rid)
+                t1.join(timeout=2)
+                t2.join(timeout=2)
+                self.assertEqual(len(woke_times), 2)
+                # Both concurrent waiters must wake via Event.set() well under the 1.5s poll fallback
+                self.assertTrue(all(dt < 0.6 for dt in woke_times), f"Slow wake: {woke_times}")
+            finally:
+                store.close()
 
 
 if __name__ == "__main__":
