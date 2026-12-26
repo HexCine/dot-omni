@@ -30,6 +30,7 @@ from dot_omni.mcp_events import (
     MAX_EVENT_BYTES,
     EventsBroker,
     _bounded_event,
+    _resolved_address_allowed,
     https_post,
 )
 from dot_omni.mcp_stdio import run_stdio_bridge
@@ -439,6 +440,13 @@ class CrossPlatformTests(unittest.TestCase):
         # probe_public_tunnel blocks private/localhost URLs too
         self.assertFalse(probe_public_tunnel("https://127.0.0.1:8765/dot/mcp/sec")["ok"])
         self.assertFalse(probe_public_tunnel("https://localhost/dot/mcp/sec")["ok"])
+
+        # Fake-IP TUN compatibility (198.18.0.0/15): allowed ONLY for public domain resolution, NEVER as raw IP literal or LAN
+        self.assertTrue(_resolved_address_allowed("198.19.80.221", "connectors.api.openai.com"))
+        self.assertFalse(_resolved_address_allowed("198.19.80.221", "198.19.80.221"))
+        self.assertFalse(_resolved_address_allowed("198.19.80.221", "localhost"))
+        self.assertFalse(_resolved_address_allowed("192.168.1.1", "connectors.api.openai.com"))
+        self.assertFalse(_resolved_address_allowed("169.254.169.254", "connectors.api.openai.com"))
 
         # 2) /dashboard/selftest rejects arbitrary URLs not matching /dot/mcp/<secret>
         with tempfile.TemporaryDirectory() as td:

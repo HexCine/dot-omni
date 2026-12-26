@@ -174,6 +174,9 @@ def check_url(url: str):
     return parts
 
 
+FAKE_IP_V4_NET = ipaddress.ip_network("198.18.0.0/15")
+
+
 def _is_global_ip(ip) -> bool:
     return (
         ip.is_global
@@ -197,6 +200,29 @@ def public_address(text: str) -> bool:
             if ip.teredo is not None and not (_is_global_ip(ip.teredo[0]) and _is_global_ip(ip.teredo[1])):
                 return False
     return _is_global_ip(ip)
+
+
+def _is_ip_literal(host: str) -> bool:
+    try:
+        ipaddress.ip_address(host.strip("[]").split("%", 1)[0])
+        return True
+    except ValueError:
+        return False
+
+
+def _resolved_address_allowed(addr: str, hostname: str) -> bool:
+    """Allow global public IPs, plus RFC 2544 Fake-IP TUN DNS mappings (198.18.0.0/15, used by
+    sing-box / Clash / Mihomo / Shadowrocket TUN adapters) ONLY when resolving a non-local domain name.
+    Raw IP literals in 198.18.0.0/15 and all loopback/RFC1918/link-local/metadata ranges stay blocked.
+    """
+    if public_address(addr):
+        return True
+    if _is_ip_literal(hostname) or _is_blocked_hostname(hostname):
+        return False
+    ip = ipaddress.ip_address(addr.split("%", 1)[0])
+    if ip.version == 6 and ip.ipv4_mapped:
+        ip = ip.ipv4_mapped
+    return ip.version == 4 and ip in FAKE_IP_V4_NET
 
 
 class PinnedHTTPSConnection(http.client.HTTPSConnection):
@@ -242,12 +268,14 @@ def https_post(url: str, body: bytes, headers: dict[str, str], resolve=socket.ge
             finally:
                 conn.close()
 
+    if _is_blocked_hostname(parts.hostname) and not _is_ip_literal(parts.hostname):
+        raise CallbackError("connection_refused")
     try:
         infos = resolve(parts.hostname, port, 0, socket.SOCK_STREAM)
     except OSError:
         raise CallbackError("connection_refused") from None
     addresses = list(dict.fromkeys(info[4][0] for info in infos))
-    if not addresses or not all(public_address(a) for a in addresses):
+    if not addresses or not all(_resolved_address_allowed(a, parts.hostname) for a in addresses):
         raise CallbackError("connection_refused")
     last_error = None
     for address in addresses[:6]:
