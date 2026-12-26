@@ -13,7 +13,9 @@ REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$REPO_DIR"
 
 echo "Installing dot-omni CLI (zero external dependencies)..."
-"$PY" -m pip install --user --no-deps --no-build-isolation -e . >/dev/null 2>&1 || true
+if ! "$PY" -m pip install --user --no-deps --no-build-isolation -e . >/dev/null 2>&1; then
+  echo "Note: pip editable install skipped (e.g. PEP 668 / no setuptools). Everything still works via: $PY -m dot_omni"
+fi
 
 echo "Launching interactive setup wizard..."
 exec "$PY" -B -X utf8 -m dot_omni setup

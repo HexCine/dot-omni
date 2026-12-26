@@ -416,7 +416,15 @@ def main(argv: list[str] | None = None) -> int:
             tunnel_mode=tunnel_mode,
             workspace_roots=list(cfg.get("workspace_roots") or []),
         )
-        httpd = make_server(app, host=host, port=port)
+        try:
+            httpd = make_server(app, host=host, port=port)
+        except OSError as exc:
+            prune_stop.set()
+            store.close()
+            raise RuntimeError(
+                f"Port {port} on {host} is already in use ({exc}). "
+                f"Choose another port with `dot-omni up --port {port + 1}` or update 'port' in {config_path(home)}."
+            ) from None
         srv_thread = threading.Thread(target=httpd.serve_forever, daemon=True)
         srv_thread.start()
         print(f"dot-omni {__version__} listening on http://{host}:{port} (dot_only_mode={dot_only})", flush=True)
@@ -496,7 +504,15 @@ def main(argv: list[str] | None = None) -> int:
             tunnel_mode=str(saved_tunnel.get("mode") or ""),
             workspace_roots=list(cfg.get("workspace_roots") or []),
         )
-        httpd = make_server(app, host=host, port=port)
+        try:
+            httpd = make_server(app, host=host, port=port)
+        except OSError as exc:
+            prune_stop.set()
+            store.close()
+            raise RuntimeError(
+                f"Port {port} on {host} is already in use ({exc}). "
+                f"Choose another port with `dot-omni serve --port {port + 1}` or update 'port' in {config_path(home)}."
+            ) from None
         print(f"dot-omni {__version__} listening on http://{host}:{port} (dot_only_mode={dot_only})", flush=True)
         print(f"  Dot MCP (public tunnel path) : /dot/mcp/{secret_path}", flush=True)
         print(f"  Dot MCP (local / OAI tunnel) : http://{host}:{port}/dot/mcp", flush=True)
@@ -710,10 +726,9 @@ def main(argv: list[str] | None = None) -> int:
         try:
             subs = store.public_subscriptions()
             st = store.stats()
-            threads = store.list_threads(limit=5)
         finally:
             store.close()
-        print(f"DB stats : tasks={st['tasks_total']}, threads={len(threads)}+, attachments={st['attachments_count']} ({st['attachments_bytes'] // 1024} KB), db={st['db_bytes'] // 1024} KB")
+        print(f"DB stats : tasks={st['tasks_total']}, threads={st['threads_total']}, attachments={st['attachments_count']} ({st['attachments_bytes'] // 1024} KB), db={st['db_bytes'] // 1024} KB")
         print(f"Active DB subscriptions: {len(subs)}")
         for s in subs:
             warn = " [EXPIRING SOON!]" if s.get("expiring_soon") else ""

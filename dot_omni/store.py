@@ -434,10 +434,12 @@ class Store:
     def stats(self) -> dict:
         with self._lock:
             tasks_total = self.db.execute("SELECT COUNT(*) FROM tasks").fetchone()[0]
+            threads_total = self.db.execute("SELECT COUNT(DISTINCT thread_id) FROM tasks WHERE thread_id != ''").fetchone()[0]
             att_row = self.db.execute("SELECT COUNT(*), COALESCE(SUM(size_bytes), 0) FROM attachments").fetchone()
             db_bytes = self.path.stat().st_size if str(self.path) != ":memory:" and self.path.exists() else 0
             return {
                 "tasks_total": int(tasks_total),
+                "threads_total": int(threads_total),
                 "attachments_count": int(att_row[0]),
                 "attachments_bytes": int(att_row[1]),
                 "db_bytes": int(db_bytes),

@@ -265,10 +265,18 @@ def run_setup_wizard(home: Path, cfg_file: Path, cfg: dict) -> int:
     return 0
 
 
+def _repo_root() -> str:
+    return str(Path(__file__).resolve().parent.parent)
+
+
 def client_snippet(target: str, cfg: dict) -> dict | str:
     py = sys.executable or "python"
     base = f"http://{cfg['host']}:{cfg['port']}"
-    mcp_entry = {"command": py, "args": ["-m", "dot_omni", "mcp-stdio"]}
+    mcp_entry = {
+        "command": py,
+        "args": ["-m", "dot_omni", "mcp-stdio"],
+        "env": {"PYTHONPATH": _repo_root()},
+    }
     if target in ("claude-desktop", "cursor", "windsurf", "orca", "cline"):
         return {"mcpServers": {"chatgpt-dot": mcp_entry}}
     if target == "claude-code":
@@ -386,13 +394,14 @@ def autostart_status_text(task_name: str = "DotOmni") -> str:
 def manage_autostart(action: str, home: Path, cfg: dict) -> int:
     system = platform.system()
     py = sys.executable or "python"
+    repo_root = _repo_root()
     log_file = home / "dot-omni-up.log"
 
     if system == "Windows":
-        task_name = "DotOmni"
+        task_name = str(cfg.get("autostart_task_name") or "DotOmni")
         launcher = home / "run-dot-omni-autostart.cmd"
         if action == "status":
-            print(autostart_status_text())
+            print(autostart_status_text(task_name))
             return 0
         if action == "uninstall":
             subprocess.run(["schtasks", "/Delete", "/TN", task_name, "/F"], capture_output=True, text=True)
@@ -400,7 +409,7 @@ def manage_autostart(action: str, home: Path, cfg: dict) -> int:
             return 0
         mode_cmd = f'"{py}" -B -X utf8 -m dot_omni up' if cfg.get("tunnel") else f'"{py}" -B -X utf8 -m dot_omni serve'
         launcher.write_text(
-            f'@echo off\r\nchcp 65001 >nul\r\n{mode_cmd} >> "{log_file}" 2>&1\r\n',
+            f'@echo off\r\nchcp 65001 >nul\r\ncd /d "{repo_root}"\r\nset "PYTHONPATH={repo_root};%PYTHONPATH%"\r\n{mode_cmd} >> "{log_file}" 2>&1\r\n',
             encoding="utf-8",
         )
         ps = (
@@ -432,6 +441,8 @@ def manage_autostart(action: str, home: Path, cfg: dict) -> int:
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
   <key>Label</key><string>io.dot-omni.agent</string>
+  <key>WorkingDirectory</key><string>{repo_root}</string>
+  <key>EnvironmentVariables</key><dict><key>PYTHONPATH</key><string>{repo_root}</string></dict>
   <key>ProgramArguments</key><array><string>{py}</string><string>-B</string><string>-m</string><string>dot_omni</string><string>{subcmd}</string></array>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>
@@ -457,7 +468,7 @@ def manage_autostart(action: str, home: Path, cfg: dict) -> int:
     unit.parent.mkdir(parents=True, exist_ok=True)
     unit.write_text(
         f"[Unit]\nDescription=dot-omni ChatGPT Dot MCP Gateway\nAfter=network-online.target\n\n"
-        f"[Service]\nExecStart={py} -B -m dot_omni {subcmd}\nRestart=always\nRestartSec=3\n\n"
+        f"[Service]\nWorkingDirectory={repo_root}\nEnvironment=PYTHONPATH={repo_root}\nExecStart={py} -B -m dot_omni {subcmd}\nRestart=always\nRestartSec=3\n\n"
         f"[Install]\nWantedBy=default.target\n",
         encoding="utf-8",
     )

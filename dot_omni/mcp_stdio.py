@@ -43,7 +43,7 @@ def run_stdio_bridge(mcp_url: str, api_key: str = "") -> int:
                     "id": req_id,
                     "error": {
                         "code": -32000,
-                        "message": f"dot-omni gateway unreachable at {mcp_url}: {exc}. Start `dot-omni serve` first.",
+                        "message": f"dot-omni gateway unreachable at {mcp_url}: {exc}. Start `dot-omni start` (or `dot-omni up`) first.",
                     },
                 }
                 sys.stdout.write(json.dumps(err, ensure_ascii=False) + "\n")

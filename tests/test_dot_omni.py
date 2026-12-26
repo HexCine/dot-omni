@@ -134,6 +134,7 @@ class DotOmniTests(unittest.TestCase):
         with self.assertRaises(urllib.error.HTTPError) as ctx:
             http_json(f"{self.base}/api/subscriptions")
         self.assertEqual(ctx.exception.code, 401)
+        ctx.exception.close()
 
         # BB dot-launcher transport.mjs flow: GET /api/subscriptions -> POST /api/messages -> poll GET /api/messages/<id>
         st, subs = http_json(f"{self.base}/api/subscriptions", headers=auth)
@@ -394,6 +395,7 @@ class DotOmniTests(unittest.TestCase):
         with self.assertRaises(urllib.error.HTTPError) as ctx:
             http_json(f"{self.base}/dashboard/tasks")
         self.assertEqual(ctx.exception.code, 403)
+        ctx.exception.close()
 
         with self.assertRaises(urllib.error.HTTPError) as ctx:
             http_json(
@@ -402,6 +404,7 @@ class DotOmniTests(unittest.TestCase):
                 headers={"X-Dot-Omni-Nonce": self.app.dashboard_nonce, "Origin": "https://evil.example"},
             )
         self.assertEqual(ctx.exception.code, 403)
+        ctx.exception.close()
 
         # Valid loopback dashboard ask works and exposes subscription expiry metadata
         st, d_task = http_json(
@@ -463,6 +466,7 @@ class DotOmniTests(unittest.TestCase):
         self.assertIn("python", env)
         snip = client_snippet("claude-desktop", {"host": "127.0.0.1", "port": 8765})
         self.assertEqual(snip["mcpServers"]["chatgpt-dot"]["args"], ["-m", "dot_omni", "mcp-stdio"])
+        self.assertIn("PYTHONPATH", snip["mcpServers"]["chatgpt-dot"]["env"])
         self.assertIn("claude mcp add", client_snippet("claude-code", {"host": "127.0.0.1", "port": 8765}))
         self.assertIn("[mcp_servers.chatgpt-dot]", client_snippet("codex", {"host": "127.0.0.1", "port": 8765}))
 
