@@ -210,6 +210,12 @@ def _dispatch_and_wait(
 
 
 def main(argv: list[str] | None = None) -> int:
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            try:
+                stream.reconfigure(errors="replace")
+            except Exception:
+                pass
     parser = argparse.ArgumentParser(prog="dot-omni", description="Unified local gateway for OpenAI ChatGPT Dots")
     parser.add_argument("--home", type=Path, default=Path(os.environ.get("DOT_OMNI_HOME") or DEFAULT_HOME))
     parser.add_argument("--version", action="version", version=f"dot-omni {__version__}")

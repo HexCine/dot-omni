@@ -15,6 +15,7 @@ import sys
 import tempfile
 import webbrowser
 from pathlib import Path
+from xml.sax.saxutils import escape as xml_escape
 
 
 def derive_public_base_url(cfg: dict) -> str:
@@ -365,7 +366,10 @@ def connect_client(target: str, cfg: dict, *, write: bool = False) -> int:
     if dest.exists():
         raw = dest.read_text(encoding="utf-8-sig")
         dest.with_suffix(dest.suffix + ".bak").write_text(raw, encoding="utf-8")
-        existing_json = json.loads(raw)
+        if raw.strip():
+            parsed = json.loads(raw)
+            if isinstance(parsed, dict):
+                existing_json = parsed
     assert isinstance(snippet, dict)
     existing_json.setdefault("mcpServers", {})["chatgpt-dot"] = snippet["mcpServers"]["chatgpt-dot"]
     dest.write_text(json.dumps(existing_json, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
@@ -436,18 +440,21 @@ def manage_autostart(action: str, home: Path, cfg: dict) -> int:
             return 0
         subcmd = "up" if cfg.get("tunnel") else "serve"
         plist.parent.mkdir(parents=True, exist_ok=True)
+        x_root = xml_escape(repo_root)
+        x_py = xml_escape(py)
+        x_log = xml_escape(str(log_file))
         plist.write_text(
             f"""<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
   <key>Label</key><string>io.dot-omni.agent</string>
-  <key>WorkingDirectory</key><string>{repo_root}</string>
-  <key>EnvironmentVariables</key><dict><key>PYTHONPATH</key><string>{repo_root}</string></dict>
-  <key>ProgramArguments</key><array><string>{py}</string><string>-B</string><string>-m</string><string>dot_omni</string><string>{subcmd}</string></array>
+  <key>WorkingDirectory</key><string>{x_root}</string>
+  <key>EnvironmentVariables</key><dict><key>PYTHONPATH</key><string>{x_root}</string></dict>
+  <key>ProgramArguments</key><array><string>{x_py}</string><string>-B</string><string>-m</string><string>dot_omni</string><string>{subcmd}</string></array>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>
-  <key>StandardOutPath</key><string>{log_file}</string>
-  <key>StandardErrorPath</key><string>{log_file}</string>
+  <key>StandardOutPath</key><string>{x_log}</string>
+  <key>StandardErrorPath</key><string>{x_log}</string>
 </dict></plist>
 """,
             encoding="utf-8",
@@ -466,9 +473,12 @@ def manage_autostart(action: str, home: Path, cfg: dict) -> int:
         return 0
     subcmd = "up" if cfg.get("tunnel") else "serve"
     unit.parent.mkdir(parents=True, exist_ok=True)
+    sd_root = repo_root.replace("\\", "\\\\").replace('"', '\\"')
+    sd_py = py.replace("\\", "\\\\").replace('"', '\\"')
     unit.write_text(
         f"[Unit]\nDescription=dot-omni ChatGPT Dot MCP Gateway\nAfter=network-online.target\n\n"
-        f"[Service]\nWorkingDirectory={repo_root}\nEnvironment=PYTHONPATH={repo_root}\nExecStart={py} -B -m dot_omni {subcmd}\nRestart=always\nRestartSec=3\n\n"
+        f'[Service]\nWorkingDirectory="{sd_root}"\nEnvironment="PYTHONPATH={sd_root}"\n'
+        f'ExecStart="{sd_py}" -B -m dot_omni {subcmd}\nRestart=always\nRestartSec=3\n\n'
         f"[Install]\nWantedBy=default.target\n",
         encoding="utf-8",
     )

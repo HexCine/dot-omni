@@ -7,6 +7,8 @@ from __future__ import annotations
 
 import html
 import json
+import sys
+from pathlib import Path
 
 
 def render_dashboard(
@@ -29,6 +31,8 @@ def render_dashboard(
         "publicUrl": public_url,
         "tunnelMode": tunnel_mode,
         "workspaceRoots": workspace_roots or [],
+        "pythonBin": sys.executable or ("python" if sys.platform.startswith("win") else "python3"),
+        "repoRoot": str(Path(__file__).resolve().parent.parent),
     }
     safe_ver = html.escape(version, quote=True)
     mode_badge = (
@@ -254,7 +258,15 @@ function getSnippets() {
   const bootEn = `Subscribe to dot-omni plugin events (event dot.task.created, channel bb-dot). Whenever dot.task.created arrives, answer strictly inside Dot's own conversational dialog (pure_reasoning) — do NOT launch ChatGPT Work, Codex, cloud computer, or any shared-quota tool. If attachments are present, call dot_get_task or dot_get_attachment to inspect images/files. Always return the final reply via dot_reply with the exact request_id.`;
   return {
     boot: LANG === "ru" ? bootRu : bootEn,
-    mcp: JSON.stringify({ mcpServers: { "chatgpt-dot": { command: "python", args: ["-m", "dot_omni", "mcp-stdio"] } } }, null, 2),
+    mcp: JSON.stringify({
+      mcpServers: {
+        "chatgpt-dot": {
+          command: BOOT.pythonBin || "python3",
+          args: ["-m", "dot_omni", "mcp-stdio"],
+          env: { PYTHONPATH: BOOT.repoRoot || "" }
+        }
+      }
+    }, null, 2),
     claudecode: `claude mcp add --transport http chatgpt-dot http://127.0.0.1:${BOOT.port}/mcp`,
     codex: `[mcp_servers.chatgpt-dot]\nurl = "http://127.0.0.1:${BOOT.port}/mcp"`,
     sdk: `from openai import OpenAI\nclient = OpenAI(base_url="http://127.0.0.1:${BOOT.port}/v1", api_key="<api_key_from_config.json>")\nresp = client.chat.completions.create(model="dot-reasoning", messages=[{"role":"user","content":"Review my architecture"}])\nprint(resp.choices[0].message.content)`,

@@ -259,15 +259,18 @@ class DotOmniTests(unittest.TestCase):
         with self.assertRaises(urllib.error.HTTPError) as ctx:
             http_json(f"{self.base}/dot/mcp", {"jsonrpc": "2.0", "id": 2, "method": "ping", "params": {}}, headers=cf_headers)
         self.assertEqual(ctx.exception.code, 403)
+        ctx.exception.close()
 
         # 3) Local-only /mcp, /health, /api/subscriptions MUST be blocked (403) when proxied
         for path in ("/health", "/api/subscriptions"):
             with self.assertRaises(urllib.error.HTTPError) as ctx:
                 http_json(f"{self.base}{path}", headers=cf_headers)
             self.assertEqual(ctx.exception.code, 403)
+            ctx.exception.close()
         with self.assertRaises(urllib.error.HTTPError) as ctx:
             http_json(f"{self.base}/mcp", {"jsonrpc": "2.0", "id": 3, "method": "tools/list", "params": {}}, headers=cf_headers)
         self.assertEqual(ctx.exception.code, 403)
+        ctx.exception.close()
 
     def test_multimodal_image_and_docx_attachments(self):
         import io
