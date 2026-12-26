@@ -17,6 +17,7 @@
   <img src="https://img.shields.io/badge/OpenAI%20API%20Cost-%240-e6b44c?style=flat-square" alt="$0 API Credits" />
   <img src="https://img.shields.io/badge/Tests-21%2F21%20passing-3fb97a?style=flat-square" alt="21/21 Tests Passing" />
   <img src="https://img.shields.io/badge/License-MIT-95a0b3?style=flat-square" alt="MIT License" />
+  <a href="https://glama.ai/mcp/servers/HexCine/dot-omni"><img src="https://glama.ai/mcp/servers/HexCine/dot-omni/badges/score.svg" alt="View dot-omni on Glama" /></a>
 </p>
 
 <p align="center">
