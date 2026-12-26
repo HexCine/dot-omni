@@ -1,0 +1,18 @@
+# Copy to tunnel-client.yaml (git-ignored) and fill in the two marked values.
+config_version: 1
+
+control_plane:
+  # 1) Create a Tunnel at https://platform.openai.com/settings/organization/tunnels
+  tunnel_id: tunnel_YOUR_TUNNEL_ID_HERE
+  # 2) Restricted API key (Tunnels: Read + Use only) stored in a plain text file:
+  # Windows:     file:C:/Users/YOUR_USER/.config/tunnel-client/runtime.key
+  # macOS/Linux: file:/Users/YOUR_USER/.config/tunnel-client/runtime.key
+  api_key: file:C:/Users/Mizu/.config/tunnel-client/runtime.key
+
+health:
+  listen_addr: 127.0.0.1:8080
+
+mcp:
+  server_urls:
+    - channel: main
+      url: http://127.0.0.1:8765/dot/mcp

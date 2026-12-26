@@ -1,0 +1,195 @@
+<p align="center">
+  <img src="assets/preview.png" alt="dot-omni — Local MCP Gateway for ChatGPT Dots" width="100%" />
+</p>
+
+<h1 align="center">dot-omni</h1>
+
+<p align="center">
+  <strong>Ultra-lightweight local MCP &amp; OpenAI-compatible gateway for OpenAI ChatGPT Dots.</strong><br />
+  Connect your personal ChatGPT Dot to Claude Desktop, Claude Code, Cursor, Windsurf, Codex, Orca, Cline, BB, OpenAI SDK, or your terminal — with <strong>$0 API credits</strong> and <strong>zero dependencies</strong>.
+</p>
+
+<p align="center">
+  <img src="https://img.shields.io/badge/Python-3.11%2B-3776AB?style=flat-square&logo=python&logoColor=white" alt="Python 3.11+" />
+  <img src="https://img.shields.io/badge/Dependencies-0%20(stdlib)-3fb97a?style=flat-square" alt="Zero Dependencies" />
+  <img src="https://img.shields.io/badge/Idle%20RAM-~2%20MB-e05a36?style=flat-square" alt="~2 MB Idle RAM" />
+  <img src="https://img.shields.io/badge/OpenAI%20API%20Cost-%240-e6b44c?style=flat-square" alt="$0 API Credits" />
+  <img src="https://img.shields.io/badge/Protocol-Official%20MCP%20Events-6366f1?style=flat-square" alt="Official MCP Events" />
+  <img src="https://img.shields.io/badge/License-MIT-95a0b3?style=flat-square" alt="MIT License" />
+</p>
+
+<p align="center">
+  <strong>English</strong> · <a href="README.ru.md">Русская версия</a> · <a href="#1-minute-setup">Quick Start</a> · <a href="#rich-interaction-toolkit">Tools</a> · <a href="SECURITY.md">Security</a>
+</p>
+
+---
+
+## Why `dot-omni`?
+
+- **Official MCP Events, not browser scraping** — runs silently in the background with **no open browser tab**, no Playwright, and no Electron bloat.
+- **Tiny footprint (~2 MB idle RAM)** — pure Python 3.11+ standard library + SQLite WAL, with automatic 7-day pruning of old attachment blobs.
+- **Dot-only quota guardrail (`dot_only_mode: true`)** — forces `pure_reasoning` & `quota_policy: "dot_only"` by default so Dot answers inside its own conversational quota without silently draining your shared Codex / ChatGPT Work quota.
+- **True native multimodality** — send screenshots (`Ctrl+V` or `--clip`), photos, PDFs (including scanned PDFs!), `.docx`, `.xlsx`, `.pptx`, `.odt`, and code directly into Dot's native MCP vision (`type: "image"`).
+- **1-minute onboarding** — interactive setup wizard, built-in RU/EN Control Dashboard with live HTTPS tunnel self-test, 1-command client configs (`--write`), and native OS autostart.
+
+| Bridge approach | Idle RAM | Active RAM | Dependencies | Browser tab needed? |
+|---|---:|---:|---|---|
+| **dot-omni** (+ SSH tunnel) | **~2 MB** | **~18 MB** | **0** (Python 3.11+ stdlib) | No |
+| Node / Electron / Playwright bridges | 250–600 MB | 400–900 MB | Node + Chromium | Often yes |
+| Docker-based gateways | 500+ MB | 800+ MB | Docker Engine + VM | No |
+
+---
+
+## Local Control Dashboard (Built-In, Zero CDN)
+
+Open **`http://127.0.0.1:8765/`** for a live 4-step setup checklist, one-click public URL self-test, bilingual **RU / EN** UI, multi-turn thread playground (`Ctrl+V` screenshots & drag-and-drop files), and one-click download of artifacts returned by Dot:
+
+<p align="center">
+  <img src="assets/dashboard-preview.png" alt="dot-omni Local Control Dashboard" width="100%" />
+</p>
+
+---
+
+## 1-Minute Setup
+
+### Step 1 — Clone & run the bootstrap wizard
+```powershell
+# Windows (PowerShell):
+git clone https://github.com/HexCine/dot-omni.git
+cd dot-omni
+.\install.ps1
+```
+```bash
+# macOS / Linux:
+git clone https://github.com/HexCine/dot-omni.git
+cd dot-omni
+bash install.sh
+```
+The wizard detects your OS, available tunnels (**Serveo SSH**, **Tailscale Funnel**, **Cloudflare Quick Tunnel**, or **OpenAI tunnel-client**), and installed AI clients, generates an SSH key for Serveo ($0 permanent subdomain), enables `dot_only_mode: true`, and prints your exact ChatGPT MCP URL.
+
+### Step 2 — Start gateway + tunnel & open Dashboard
+```bash
+python -m dot_omni start
+
+# Optional: keep running silently after every reboot (Windows / macOS / Linux)
+python -m dot_omni autostart install
+```
+
+### Step 3 — Connect in ChatGPT & subscribe your Dot
+1. Open **`http://127.0.0.1:8765/`** and click **Test URL** (Step 2) to confirm your HTTPS tunnel is live.
+2. Click **Copy URL**, then go to **ChatGPT → Plugins → Add → Add custom MCP server**:
+   - **Connection:** Server URL → paste `https://.../dot/mcp/<secret>`
+   - **Authentication:** `None`
+   - Click **Create** → **Connect**.
+3. Click **Copy Boot Prompt** in the Dashboard and send it once to your Dot. Done!
+
+---
+
+## Connect Any AI Client in One Command
+
+```bash
+# Auto-write configs (creates .bak backups automatically):
+python -m dot_omni connect claude-desktop --write
+python -m dot_omni connect claude-code --write
+python -m dot_omni connect cursor --write
+python -m dot_omni connect windsurf --write
+python -m dot_omni connect codex --write
+
+# Print snippets for Orca, Cline, BB, OpenAI SDK, or all:
+python -m dot_omni connect all
+```
+
+---
+
+## Rich Interaction Toolkit
+
+### 10 Client MCP Tools (`/mcp` & `mcp-stdio`)
+| Tool | What it does |
+|---|---|
+| `dots_ask` | Ask Dot with optional `thread_id` (automatic multi-turn memory), `system_prompt`, `file_paths`, `attachments`, sync or async |
+| `dots_second_opinion` | Structured independent review (`architecture`, `security`, `ux`, `bugs`, `strategy`, `critique`) on code, diffs, plans, or screenshots |
+| `dots_batch_ask` | Dispatch up to 5 independent prompts to Dot in parallel and wait for all replies |
+| `dots_reply` | Follow up on an existing `request_id` — **with new screenshots or files attached** |
+| `dots_thread_history` | List active threads or inspect full chronological turns of a `thread_id` |
+| `dots_get_files` | Read or save downloadable artifact files returned by Dot (`files`) to disk |
+| `dots_search` | Search local Q&A history by keyword |
+| `dots_status` / `dots_list` / `dots_cancel` | Inspect live progress, filter tasks by `thread_id`/`status`, or cancel pending tasks |
+
+### Native MCP Prompts (Slash Commands) & Resources
+- **Prompts:** `ask-dot`, `dot-code-review`, `dot-ui-critique`, `dot-brainstorm`
+- **Resources:** `dot-omni://status`, `dot-omni://tasks/recent`, `dot-omni://threads`, `dot-omni://tasks/{request_id}`
+
+### Dot-Side MCP Tools (`/dot/mcp/<secret>`)
+- **Always available:** `dot_poll_tasks`, `dot_get_task`, `dot_get_attachment`, `dot_get_thread_history`, `dot_search_history`, `dot_progress`, `dot_save_artifact`, `dot_reply`.
+- **Opt-in read-only local workspace** (OFF by default; mount explicitly via `dot-omni workspace add ./my-project`): `dot_workspace_list`, `dot_workspace_read`, `dot_workspace_search` — lets Dot read code in allowed folders even in `pure_reasoning`, with strict path-traversal and secret-file blocking (`.env`, `*.key`, `*.pem`, credentials).
+
+---
+
+## CLI Power Features
+
+```bash
+# Send a screenshot or text straight from your OS clipboard:
+python -m dot_omni ask "What is wrong in this UI?" --clip
+
+# Pipe git diff or logs straight into a structured second opinion:
+git diff | python -m dot_omni ask --opinion bugs --stdin
+
+# Persistent multi-turn terminal chat (/attach, /clip, /new, /history, /export):
+python -m dot_omni chat --thread design-sprint
+
+# Save artifact files Dot creates, or export an entire thread to Markdown:
+python -m dot_omni ask "Draft a clean CHANGELOG" --save-dir ./out
+python -m dot_omni export design-sprint --out notes.md
+
+# Full health check + live public HTTPS tunnel probe:
+python -m dot_omni doctor
+```
+
+<details>
+<summary><strong>Architecture, Multimodal Matrix &amp; OpenAI Python SDK Example</strong></summary>
+
+```text
+[Claude Desktop / Claude Code / Cursor / Windsurf / Codex / Orca / BB / CLI / OpenAI SDK]
+          │  mcp-stdio  |  Streamable-HTTP /mcp  |  /v1/chat/completions  |  /api/messages
+          ▼
+    dot-omni (127.0.0.1:8765 · Python 3.11+ stdlib · SQLite WAL · ~2 MB idle)
+          │  /dot/mcp/<192-bit-secret> (Official MCP Events + Native Vision Image/File Tools)
+          ▼
+    $0 HTTPS Tunnel (Serveo SSH / Tailscale Funnel / Cloudflare / OpenAI tunnel-client)
+          ▼
+    ChatGPT Dot (pure_reasoning by default · vision-ready · replies via dot_reply)
+```
+
+| File type | How `dot-omni` delivers it to ChatGPT Dot | Optional accelerator |
+|---|---|---|
+| `PNG`, `JPEG`, `WebP`, `GIF` | Native MCP `type: "image"` vision block (`dot_get_task` & `dot_get_attachment`) | `Pillow` auto-downscales `>1.2 MB` 4K screenshots to crisp `<=1600px` JPEG |
+| `.docx`, `.xlsx`, `.pptx`, `.odt` | Pure-stdlib `zipfile` + XML text extraction + MCP `resource` | None required |
+| `.pdf` | MCP `resource` blob | `PyMuPDF` (`fitz`) or `pypdf` extracts pages & renders scanned PDFs as vision images |
+| Code / `.md` / `.csv` / `.json` | Direct UTF-8 text | None required |
+
+```python
+from openai import OpenAI
+
+client = OpenAI(base_url="http://127.0.0.1:8765/v1", api_key="<api_key from ~/.dot-omni/config.json>")
+resp = client.chat.completions.create(
+    model="dot-reasoning",
+    messages=[{"role": "user", "content": "Review this architecture in 5 bullets"}],
+)
+print(resp.choices[0].message.content)
+```
+
+</details>
+
+---
+
+## Security & Tests
+
+- **Loopback-only (`127.0.0.1`)**, public tunnel isolation (`403` on all local routes except `/dot/mcp/<192-bit-secret>`), Standard Webhooks **HMAC-SHA256**, SSRF public-IP pinning, Dashboard CSRF nonce + `Origin` validation, and opt-in read-only workspace sandbox. Full details in [SECURITY.md](SECURITY.md).
+- Run the full zero-dependency test suite:
+  ```bash
+  python -B -X utf8 -m unittest discover -s tests -v
+  ```
+
+## License
+
+MIT — see [LICENSE](LICENSE). Independent open-source project, not affiliated with OpenAI.
