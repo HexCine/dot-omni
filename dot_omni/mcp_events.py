@@ -15,6 +15,7 @@ import secrets
 import socket
 import ssl
 import time
+import urllib.request
 from urllib.parse import urlsplit
 
 from .store import Store, iso_utc
@@ -241,8 +242,18 @@ def https_post(url: str, body: bytes, headers: dict[str, str], resolve=socket.ge
     target = (parts.path or "/") + (f"?{parts.query}" if parts.query else "")
     context = ssl.create_default_context()
 
-    # Optional local HTTP CONNECT proxy (e.g. http://127.0.0.1:8080) when system TUN is off
-    eff_proxy = (proxy_url if proxy_url is not None else (os.environ.get("DOT_OMNI_PROXY") or os.environ.get("HTTPS_PROXY") or "")).strip()
+    # Optional local HTTP CONNECT proxy (DOT_OMNI_PROXY, HTTPS_PROXY, or OS system HTTPS proxy)
+    if proxy_url is not None:
+        eff_proxy = proxy_url.strip()
+    else:
+        sys_proxies = urllib.request.getproxies()
+        eff_proxy = (
+            os.environ.get("DOT_OMNI_PROXY")
+            or os.environ.get("HTTPS_PROXY")
+            or os.environ.get("https_proxy")
+            or sys_proxies.get("https")
+            or ""
+        ).strip()
     if eff_proxy:
         p = urlsplit(eff_proxy)
         if p.scheme in ("http", "https") and p.hostname:
