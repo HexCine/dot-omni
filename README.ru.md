@@ -19,7 +19,7 @@
 </p>
 
 <p align="center">
-  <a href="README.md">English</a> · <strong>Русская версия</strong> · <a href="#настройка-за-1-минуту">Быстрый старт</a> · <a href="#полный-набор-инструментов">Инструменты</a> · <a href="SECURITY.md">Безопасность</a>
+  <a href="README.md">English</a> · <strong>Русская версия</strong> · <a href="#настройка-за-1-минуту">Быстрый старт</a> · <a href="#полный-набор-инструментов">Инструменты</a> · <a href="#стек-технологий-и-языки">Стек и языки</a> · <a href="#частые-вопросы">FAQ</a> · <a href="SECURITY.md">Безопасность</a>
 </p>
 
 ---
@@ -179,14 +179,55 @@ print(resp.choices[0].message.content)
 
 ---
 
-## Безопасность и тесты
+## Стек технологий и языки
 
-- **Только `127.0.0.1`**, изоляция публичного туннеля (`403` на всех локальных маршрутах кроме `/dot/mcp/<192-битный-секрет>`), подписи Standard Webhooks **HMAC-SHA256**, защита от SSRF и CSRF, opt-in read-only песочница workspace. Подробнее — в [SECURITY.md](SECURITY.md).
-- Запуск тестов:
+Весь код `dot-omni` намеренно компактный (~11 модулей, ~2 200 строк) и **не требует ни одной сторонней библиотеки**, поэтому любой разработчик может полностью проаудировать исходники за 10 минут перед запуском:
+
+| Слой | Язык / стандарт | Роль в `dot-omni` |
+|---|---|---|
+| **Ядро шлюза и MCP-движок** | **Python 3.11+ (только stdlib, 99.2%)** | `http.server.ThreadingHTTPServer`, `hmac`/`hashlib` (Standard Webhooks HMAC-SHA256), `ipaddress`/`ssl`/`socket` (SSRF-фильтрация публичных IP), `zipfile` + `xml.etree` (парсинг Office без зависимостей), офлайн-тесты `unittest` |
+| **Локальное хранилище** | **SQL (SQLite WAL)** | Встроенная локальная БД (`~/.dot-omni/dot_omni.sqlite3`) для задач, веток, подписок и автоочистки старых вложений через 7 дней |
+| **Веб-дашборд** | **HTML5, CSS3, Vanilla JavaScript** | Автономный UI без CDN и сборщиков строго на `127.0.0.1` с переключением RU/EN, вставкой скриншотов `Ctrl+V`, живым тестом туннеля и CSRF-nonce |
+| **Установщики и автозапуск** | **PowerShell, Bash, Batch** | Установка в 1 команду (`install.ps1`, `install.sh`, `Start-dot-omni.cmd`) + нативный автозапуск ОС (Планировщик Windows / LaunchAgent / `systemd`) |
+| **Протоколы и API** | **JSON-RPC 2.0, MCP Events, OpenAI HTTP/SSE** | Официальный OpenAI MCP Events (`/dot/mcp/<секрет>`), клиентский MCP (`/mcp`, `mcp-stdio`) и OpenAI `/v1/chat/completions` |
+
+*Опциональные ускорители (подхватываются автоматически, если стоят в системе, но не обязательны):* `Pillow` (сжимает 4K-скриншоты >1.2 МБ в чёткий JPEG `<=1600px`) и `PyMuPDF` / `pypdf` (извлечение текста PDF и рендер сканов для зрения Dot).
+
+---
+
+## Частые вопросы
+
+<details>
+<summary><strong>Это парсинг браузера или «серый» обход?</strong></summary>
+Нет. <code>dot-omni</code> не трогает вкладки браузера, cookies или DOM сайта ChatGPT. Он реализует официальный протокол <strong>OpenAI MCP Events</strong> (<code>events/list</code>, <code>events/subscribe</code>, <code>events/unsubscribe</code>, Standard Webhooks HMAC-SHA256) через встроенные пользовательские MCP-плагины ChatGPT.
+</details>
+
+<details>
+<summary><strong>Тратятся ли платные кредиты OpenAI API или общий лимит Codex / ChatGPT Work?</strong></summary>
+Платный OpenAI API-ключ не нужен и никогда не вызывается (<strong>$0 за API</strong>). По умолчанию включён <code>dot_only_mode: true</code>, который передаёт <code>pure_reasoning</code> и <code>quota_policy: "dot_only"</code>, чтобы Dot отвечал строго внутри своей разговорной квоты.
+</details>
+
+<details>
+<summary><strong>Не открывает ли туннель мой компьютер наружу?</strong></summary>
+Нет. Сервер слушает строго loopback (<code>127.0.0.1</code>). Снаружи через туннель принимается <strong>только</strong> секретный путь <code>POST /dot/mcp/&lt;192-битный-токен&gt;</code> — все локальные маршруты (<code>/</code>, <code>/health</code>, <code>/mcp</code>, <code>/api/*</code>, <code>/v1/*</code>, <code>/dashboard/*</code> и обычный <code>/dot/mcp</code>) возвращают <code>403 Forbidden</code>. Доступ к локальным папкам выключен по умолчанию (<code>workspace_roots: []</code>).
+</details>
+
+<details>
+<summary><strong>Сколько живёт подписка Dot и как её продлевать?</strong></summary>
+По умолчанию 7 дней (настраивается через <code>ttlMs</code>). Дашборд и <code>dot-omni doctor</code> показывают остаток часов и заранее предупреждают, когда остаётся &lt;24 часов — продление занимает 1 клик.
+</details>
+
+---
+
+## Безопасность, вклад и тесты
+
+- **Безопасность:** подробная модель угроз и защиты — в [SECURITY.md](SECURITY.md).
+- **История версий и участие:** [CHANGELOG.md](CHANGELOG.md) и [CONTRIBUTING.md](CONTRIBUTING.md).
+- **Запуск тестов (0 зависимостей):**
   ```bash
   python -B -X utf8 -m unittest discover -s tests -v
   ```
 
 ## Лицензия
 
-MIT — см. [LICENSE](LICENSE). Независимый open-source проект, не аффилированный с OpenAI.
+MIT — см. [LICENSE](LICENSE). Автор: [HexCine](https://github.com/HexCine). Независимый open-source проект, не аффилированный с OpenAI.

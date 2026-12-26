@@ -19,7 +19,7 @@
 </p>
 
 <p align="center">
-  <strong>English</strong> · <a href="README.ru.md">Русская версия</a> · <a href="#1-minute-setup">Quick Start</a> · <a href="#rich-interaction-toolkit">Tools</a> · <a href="SECURITY.md">Security</a>
+  <strong>English</strong> · <a href="README.ru.md">Русская версия</a> · <a href="#1-minute-setup">Quick Start</a> · <a href="#rich-interaction-toolkit">Tools</a> · <a href="#tech-stack--languages">Tech Stack</a> · <a href="#faq">FAQ</a> · <a href="SECURITY.md">Security</a>
 </p>
 
 ---
@@ -182,14 +182,55 @@ print(resp.choices[0].message.content)
 
 ---
 
-## Security & Tests
+## Tech Stack & Languages
 
-- **Loopback-only (`127.0.0.1`)**, public tunnel isolation (`403` on all local routes except `/dot/mcp/<192-bit-secret>`), Standard Webhooks **HMAC-SHA256**, SSRF public-IP pinning, Dashboard CSRF nonce + `Origin` validation, and opt-in read-only workspace sandbox. Full details in [SECURITY.md](SECURITY.md).
-- Run the full zero-dependency test suite:
+Every line of `dot-omni` is intentionally kept compact (~11 modules, ~2,200 LOC) with **zero mandatory third-party packages**, so any developer can audit the entire codebase in 10 minutes before running it:
+
+| Layer | Language / Standard | Role in `dot-omni` |
+|---|---|---|
+| **Core Gateway & MCP Engine** | **Python 3.11+ (stdlib only, 99.2%)** | `http.server.ThreadingHTTPServer`, `hmac`/`hashlib` (Standard Webhooks HMAC-SHA256), `ipaddress`/`ssl`/`socket` (SSRF public-IP pinning), `zipfile` + `xml.etree` (zero-dep Office parsing), `unittest` offline test suite |
+| **Local Persistence** | **SQL (SQLite WAL)** | Embedded local store (`~/.dot-omni/dot_omni.sqlite3`) for tasks, multi-turn threads, subscriptions, and 7-day auto-pruned attachments |
+| **Control Dashboard UI** | **HTML5, CSS3, Vanilla JavaScript** | Single-file zero-CDN local UI on `127.0.0.1` with RU/EN switch, `Ctrl+V` screenshot upload, live tunnel probe, and ephemeral CSRF nonce protection |
+| **Installers & Autostart** | **PowerShell, Bash, Batch** | Cross-platform 1-command installers (`install.ps1`, `install.sh`, `Start-dot-omni.cmd`) + native OS logon services (Task Scheduler / LaunchAgent / `systemd`) |
+| **Protocols & APIs** | **JSON-RPC 2.0, MCP Events, OpenAI HTTP/SSE** | Official OpenAI MCP Events (`/dot/mcp/<secret>`), Streamable-HTTP & stdio client MCP (`/mcp`, `mcp-stdio`), and OpenAI `/v1/chat/completions` |
+
+*Optional accelerators (auto-detected if already installed, never required):* `Pillow` (auto-downscales >1.2 MB 4K screenshots to crisp `<=1600px` JPEG) and `PyMuPDF` / `pypdf` (extracts PDF pages and renders scanned PDFs as vision images).
+
+---
+
+## FAQ
+
+<details>
+<summary><strong>Is this browser scraping or against ToS?</strong></summary>
+No. <code>dot-omni</code> does not scrape ChatGPT's web UI, inject scripts, or touch session cookies. It implements OpenAI's official <strong>MCP Events</strong> (<code>events/list</code>, <code>events/subscribe</code>, <code>events/unsubscribe</code>, Standard Webhooks HMAC-SHA256) via ChatGPT's built-in Custom MCP Server feature.
+</details>
+
+<details>
+<summary><strong>Does it spend paid OpenAI API credits or my Codex / ChatGPT Work quota?</strong></summary>
+No paid OpenAI API key is ever requested or called (<strong>$0 API cost</strong>). By default, <code>dot_only_mode: true</code> enforces <code>environment: "pure_reasoning"</code> and <code>quota_policy: "dot_only"</code> so Dot answers strictly inside its own conversational quota instead of launching shared-quota cloud tools.
+</details>
+
+<details>
+<summary><strong>Is my local machine exposed to the public internet?</strong></summary>
+No. The server refuses to bind to anything except loopback (<code>127.0.0.1</code>). When traffic arrives via a public tunnel, <strong>only</strong> <code>POST /dot/mcp/&lt;192-bit-secret&gt;</code> is accepted — all local routes (<code>/</code>, <code>/health</code>, <code>/mcp</code>, <code>/api/*</code>, <code>/v1/*</code>, <code>/dashboard/*</code>, and plain <code>/dot/mcp</code>) return <code>403 Forbidden</code>. Local workspace file tools are disabled by default (<code>workspace_roots: []</code>).
+</details>
+
+<details>
+<summary><strong>How long does a ChatGPT Dot webhook subscription last?</strong></summary>
+By default 7 days (configurable up to 30 days via MCP Events <code>ttlMs</code>). The Control Dashboard and <code>dot-omni doctor</code> automatically show remaining hours and warn you when &lt;24 hours remain so you can renew in 1 click.
+</details>
+
+---
+
+## Security, Contributing & Tests
+
+- **Security:** See [SECURITY.md](SECURITY.md) for the complete threat model and built-in defenses.
+- **Changelog & Contributing:** See [CHANGELOG.md](CHANGELOG.md) and [CONTRIBUTING.md](CONTRIBUTING.md).
+- **Run the offline test suite (0 dependencies):**
   ```bash
   python -B -X utf8 -m unittest discover -s tests -v
   ```
 
 ## License
 
-MIT — see [LICENSE](LICENSE). Independent open-source project, not affiliated with OpenAI.
+MIT — see [LICENSE](LICENSE). Built by [HexCine](https://github.com/HexCine). Independent open-source project, not affiliated with OpenAI.
