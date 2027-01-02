@@ -10,12 +10,12 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/HexCine/dot-omni/releases/latest"><img src="https://img.shields.io/badge/Release-v0.4.1-f2efe9?style=flat-square" alt="Release v0.4.1" /></a>
+  <a href="https://github.com/HexCine/dot-omni/releases/latest"><img src="https://img.shields.io/badge/Release-v0.4.2-f2efe9?style=flat-square" alt="Release v0.4.2" /></a>
   <img src="https://img.shields.io/badge/Python-3.11%2B-3776AB?style=flat-square&logo=python&logoColor=white" alt="Python 3.11+" />
   <img src="https://img.shields.io/badge/Dependencies-0%20(stdlib)-3fb97a?style=flat-square" alt="Zero Dependencies" />
   <img src="https://img.shields.io/badge/Idle%20RAM-~2%20MB-e05a36?style=flat-square" alt="~2 MB Idle RAM" />
   <img src="https://img.shields.io/badge/OpenAI%20API%20Cost-%240-e6b44c?style=flat-square" alt="$0 API Credits" />
-  <img src="https://img.shields.io/badge/Tests-21%2F21%20passing-3fb97a?style=flat-square" alt="21/21 Tests Passing" />
+  <img src="https://img.shields.io/badge/Tests-22%2F22%20passing-3fb97a?style=flat-square" alt="22/22 Tests Passing" />
   <img src="https://img.shields.io/badge/License-MIT-95a0b3?style=flat-square" alt="MIT License" />
   <a href="https://glama.ai/mcp/servers/HexCine/dot-omni"><img src="https://glama.ai/mcp/servers/HexCine/dot-omni/badges/score.svg" alt="View dot-omni on Glama" /></a>
 </p>
@@ -127,8 +127,8 @@ python -m dot_omni connect all
 - **Resources:** `dot-omni://status`, `dot-omni://tasks/recent`, `dot-omni://threads`, `dot-omni://tasks/{request_id}`
 
 ### Dot-Side MCP Tools (`/dot/mcp/<secret>`)
-- **Always available:** `dot_poll_tasks`, `dot_get_task`, `dot_get_attachment`, `dot_get_thread_history`, `dot_search_history`, `dot_progress`, `dot_save_artifact`, `dot_reply`.
-- **Opt-in read-only local workspace** (OFF by default; mount explicitly via `dot-omni workspace add ./my-project`): `dot_workspace_list`, `dot_workspace_read`, `dot_workspace_search` — lets Dot read code in allowed folders even in `pure_reasoning`, with strict path-traversal and secret-file blocking (`.env`, `*.key`, `*.pem`, credentials).
+- **Always available:** `dot_poll_tasks`, `dot_get_task`, `dot_get_attachment`, `dot_list_threads`, `dot_get_thread_history`, `dot_search_history`, `dot_progress`, `dot_save_artifact`, `dot_reply`.
+- **Opt-in read-only local workspace** (OFF by default; mount live via Dashboard or `dot-omni workspace add ./my-project` with zero restart): `dot_workspace_list` (directory-aware + `max_depth` + `glob`), `dot_workspace_read` (paginated text up to 8 MB + native MCP vision for images + PDF/Office extraction), `dot_workspace_search` (`glob` + up to 2 MB/file) — lets Dot inspect files on its own in `pure_reasoning` ($0 shared quota), with strict path-traversal and secret-file blocking (`.env`, `*.key`, `*.pem`, credentials, databases, executables).
 
 ---
 

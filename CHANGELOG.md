@@ -2,6 +2,15 @@
 
 All notable changes to `dot-omni` are documented here.
 
+## [0.4.2] - 2027-01-02
+
+### Added & Improved
+- **Self-Service Multimodal Workspace Reading:** `dot_workspace_read` now returns native MCP vision images (`PNG`, `JPEG`, `WebP`, `GIF`), extracted text (and scanned-page vision previews) from `PDF`, and pure-stdlib extracted text from Office documents (`.docx`, `.xlsx`, `.pptx`, `.odt`) — plus paginated streaming reads for text/markdown/code files up to 8 MB (`has_more`) and 2 MB text search — while keeping secrets, `.env*`, keys, executables, archives, and databases strictly blocked.
+- **Directory-Aware Navigation & Globs:** `dot_workspace_list` now lists subdirectories (`type: "dir"`) alongside files with `max_depth` and `glob` wildcard filtering, and `dot_workspace_search` supports `glob` filtering.
+- **Thread Discovery for Dot (`dot_list_threads`):** Dot can now list recent local conversation threads itself before reading them with `dot_get_thread_history` or searching with `dot_search_history`.
+- **Proactive Self-Service Guidance:** Updated `DOT_ONLY_INSTRUCTION`, outbound webhook hints (advertising mounted read-only root aliases), and Dashboard Boot Prompts so Dot knows local read-only `dot-omni` MCP tools consume **$0 shared Work/Codex quota** and proactively uses them before asking the user to manually paste files or chat history.
+- **Live Workspace Mounting (No Restart):** Added `/dashboard/workspace` (CSRF nonce-protected) and `/api/workspace` (Bearer-protected) plus inline folder chips & `+ Add` controls in the Local Control Dashboard and live-sync in `dot-omni workspace add|remove`.
+
 ## [0.4.1] - 2026-12-26
 
 ### Fixed & Hardened

@@ -378,13 +378,26 @@ def main(argv: list[str] | None = None) -> int:
                 cfg["workspace_roots"] = roots
                 _save_config(home, cfg)
             print(f"Added read-only workspace root: {target}")
-            print("Restart dot-omni so Dot sees dot_workspace_list / dot_workspace_read / dot_workspace_search.")
+            if _check_already_running(cfg.get("host", "127.0.0.1"), int(cfg.get("port", 8765))):
+                try:
+                    _api(cfg, "/api/workspace", {"action": "add", "path": target})
+                    print("Live gateway updated immediately (no restart needed). Refresh the MCP connector in ChatGPT if this is your first mounted folder.")
+                except Exception:
+                    print("Restart dot-omni so Dot sees dot_workspace_list / dot_workspace_read / dot_workspace_search.")
+            else:
+                print("Start dot-omni so Dot sees dot_workspace_list / dot_workspace_read / dot_workspace_search.")
             return 0
         # remove
         roots = [r for r in roots if r != target and r != args.path]
         cfg["workspace_roots"] = roots
         _save_config(home, cfg)
         print(f"Removed workspace root: {args.path}")
+        if _check_already_running(cfg.get("host", "127.0.0.1"), int(cfg.get("port", 8765))):
+            try:
+                _api(cfg, "/api/workspace", {"action": "remove", "path": args.path})
+                print("Live gateway updated immediately.")
+            except Exception:
+                pass
         return 0
 
     def _start_pruner(store: Store, retention_days: int) -> threading.Event:
@@ -435,6 +448,7 @@ def main(argv: list[str] | None = None) -> int:
             public_base_url=pub_base,
             tunnel_mode=tunnel_mode,
             workspace_roots=list(cfg.get("workspace_roots") or []),
+            config_file=config_path(home),
         )
         try:
             httpd = make_server(app, host=host, port=port)
@@ -523,6 +537,7 @@ def main(argv: list[str] | None = None) -> int:
             public_base_url=derive_public_base_url(cfg),
             tunnel_mode=str(saved_tunnel.get("mode") or ""),
             workspace_roots=list(cfg.get("workspace_roots") or []),
+            config_file=config_path(home),
         )
         try:
             httpd = make_server(app, host=host, port=port)

@@ -135,7 +135,14 @@ button:disabled{opacity:.5;cursor:not-allowed}
     </div>
     <div class="step">
       <div class="step-top"><span id="s4-title">4. Workspace &amp; DB</span><span id="s4-pill" class="pill info">...</span></div>
-      <div class="step-body" id="s4-body"></div>
+      <div class="step-body">
+        <div id="s4-body"></div>
+        <div id="ws-chips" class="chips" style="margin-top:4px"></div>
+        <div class="row" style="margin-top:6px">
+          <input id="ws-input" type="text" placeholder="Add RO folder path..." style="flex:1;min-width:110px;padding:4px 7px;font-size:11.5px">
+          <button class="ghost sm" id="ws-add-btn" onclick="addWorkspaceRoot()">+ Add</button>
+        </div>
+      </div>
     </div>
   </section>
 
@@ -254,8 +261,8 @@ const I18N = {
 
 function getSnippets() {
   const pubUrl = BOOT.publicUrl || `https://<your-tunnel-host>/dot/mcp/${BOOT.secretPath}`;
-  const bootRu = `Подпишись на события плагина dot-omni (событие dot.task.created, канал bb-dot). Когда приходит событие dot.task.created, отвечай строго в рамках обычного диалога Dot (pure_reasoning) — НЕ запускай ChatGPT Work, Codex, облачный компьютер или другие задачи с общим лимитом. Если есть вложения, вызови dot_get_task или dot_get_attachment, чтобы увидеть изображения/прочитать файлы. Финальный ответ обязательно возвращай через dot_reply с тем же request_id.`;
-  const bootEn = `Subscribe to dot-omni plugin events (event dot.task.created, channel bb-dot). Whenever dot.task.created arrives, answer strictly inside Dot's own conversational dialog (pure_reasoning) — do NOT launch ChatGPT Work, Codex, cloud computer, or any shared-quota tool. If attachments are present, call dot_get_task or dot_get_attachment to inspect images/files. Always return the final reply via dot_reply with the exact request_id.`;
+  const bootRu = `Подпишись на события плагина dot-omni (событие dot.task.created, канал bb-dot). Когда приходит событие dot.task.created, отвечай строго в рамках обычного диалога Dot (pure_reasoning) — НЕ запускай ChatGPT Work, Codex, облачный компьютер или другие задачи с общим лимитом. Локальные read-only MCP-инструменты dot-omni (dot_get_task, dot_get_attachment, dot_list_threads, dot_get_thread_history, dot_search_history, dot_workspace_list, dot_workspace_search, dot_workspace_read) НЕ тратят общий лимит — используй их сам, чтобы находить прошлые треды, файлы, скриншоты и документы, прежде чем просить пользователя прислать их вручную. Финальный ответ обязательно возвращай через dot_reply с тем же request_id.`;
+  const bootEn = `Subscribe to dot-omni plugin events (event dot.task.created, channel bb-dot). Whenever dot.task.created arrives, answer strictly inside Dot's own conversational dialog (pure_reasoning) — do NOT launch ChatGPT Work, Codex, cloud computer, or any shared-quota tool. Local read-only dot-omni MCP tools (dot_get_task, dot_get_attachment, dot_list_threads, dot_get_thread_history, dot_search_history, dot_workspace_list, dot_workspace_search, dot_workspace_read) do NOT consume shared quota — use them proactively to inspect past threads, files, screenshots, and docs instead of asking the user to paste them manually. Always return the final reply via dot_reply with the exact request_id.`;
   return {
     boot: LANG === "ru" ? bootRu : bootEn,
     mcp: JSON.stringify({
@@ -438,6 +445,38 @@ function renderFileButtons(files, targetEl) {
   });
 }
 
+async function addWorkspaceRoot() {
+  const inp = document.getElementById("ws-input");
+  const path = (inp.value || "").trim();
+  if (!path) return;
+  try {
+    const r = await fetch("/dashboard/workspace", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Dot-Omni-Nonce": NONCE },
+      body: JSON.stringify({ action: "add", path })
+    });
+    const d = await r.json();
+    if (!r.ok) { toast(d.error || "Failed to add folder"); return; }
+    inp.value = "";
+    toast(LANG === "ru" ? "Папка добавлена (read-only)" : "Read-only folder mounted");
+    refresh();
+  } catch (e) { toast(e.message); }
+}
+
+async function removeWorkspaceRoot(path) {
+  try {
+    const r = await fetch("/dashboard/workspace", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Dot-Omni-Nonce": NONCE },
+      body: JSON.stringify({ action: "remove", path })
+    });
+    if (r.ok) {
+      toast(LANG === "ru" ? "Папка отключена" : "Folder unmounted");
+      refresh();
+    }
+  } catch (e) { toast(e.message); }
+}
+
 async function cancelTask(rid) {
   if (!rid) return;
   await fetch("/dashboard/cancel", {
@@ -581,10 +620,17 @@ async function refresh() {
     }
     const st = d.stats || {};
     const roots = d.workspace_roots || [];
+    const entries = d.workspace_entries || roots.map(r => ({ alias: r, path: r }));
     const s4p = document.getElementById("s4-pill");
     s4p.className = roots.length ? "pill ok" : "pill info";
     s4p.textContent = roots.length ? `${roots.length} RO dir` : "RO off";
-    document.getElementById("s4-body").textContent = `tasks=${st.tasks_total || 0} · db=${Math.round((st.db_bytes || 0)/1024)} KB` + (roots.length ? ` · roots: ${roots.join(", ")}` : "");
+    document.getElementById("s4-body").textContent = `tasks=${st.tasks_total || 0} · db=${Math.round((st.db_bytes || 0)/1024)} KB`;
+    const wsEl = document.getElementById("ws-chips");
+    if (wsEl) {
+      wsEl.innerHTML = entries.map(e =>
+        `<span class="chip" title="${escapeHtml(e.path)}">${escapeHtml(e.alias)} <a href="#" style="color:var(--err);text-decoration:none" onclick="removeWorkspaceRoot(decodeURIComponent('${encodeURIComponent(e.path)}'));return false">×</a></span>`
+      ).join("");
+    }
 
     const sel = document.getElementById("thread-select");
     const curSel = sel.value;

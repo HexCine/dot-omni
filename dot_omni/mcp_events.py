@@ -25,8 +25,12 @@ METHODS = ("events/list", "events/subscribe", "events/unsubscribe")
 DEFAULT_CHANNEL = "bb-dot"
 DOT_ONLY_INSTRUCTION = (
     "Только внутри беседы Dot (pure_reasoning). Не запускай ChatGPT Work, Codex, облачный компьютер "
-    "или другие задачи с общим лимитом GPT/Codex. Если задача требует запуска инструментов с общим лимитом — "
-    "остановись и предупреди.\n\n"
+    "или другие задачи с общим лимитом GPT/Codex. "
+    "Локальные read-only MCP-инструменты dot-omni (dot_list_threads, dot_get_thread_history, dot_search_history, "
+    "dot_get_task, dot_get_attachment, dot_workspace_list, dot_workspace_search, dot_workspace_read) НЕ тратят "
+    "общий лимит Codex/Work — используй их самостоятельно, чтобы находить прошлые треды, файлы, скриншоты и документы, "
+    "прежде чем просить пользователя прислать их вручную. "
+    "Если задача требует запуска инструментов с общим лимитом — остановись и предупреди.\n\n"
 )
 
 MAX_SUBSCRIPTIONS = 12
@@ -326,13 +330,29 @@ def signed_headers(secret: str, msg_id: str, sub_id: str, body: bytes, now: floa
     }
 
 
-def _bounded_event(task: dict, kind: str = "task", followup_text: str = "", attempt_tag: int = 0, *, dot_only_mode: bool = True) -> tuple[dict, bytes]:
+def _bounded_event(
+    task: dict,
+    kind: str = "task",
+    followup_text: str = "",
+    attempt_tag: int = 0,
+    *,
+    dot_only_mode: bool = True,
+    workspace_aliases: list[str] | None = None,
+) -> tuple[dict, bytes]:
     text = followup_text if kind == "followup" and followup_text else task["prompt"]
     env = task.get("environment") or ("pure_reasoning" if dot_only_mode else "auto")
     if dot_only_mode:
         env = "pure_reasoning"
         if not text.lstrip().startswith("Только внутри"):
             text = DOT_ONLY_INSTRUCTION + text
+    if workspace_aliases:
+        roots_str = ", ".join(workspace_aliases)
+        text = (
+            text
+            + f"\n\n[Локальные папки (read-only): {roots_str}. "
+            + "Ты можешь сам просматривать, искать и читать файлы/скрины/PDF/Office через "
+            + "dot_workspace_list, dot_workspace_search и dot_workspace_read — не проси прислать их вручную.]"
+        )
     attachments = task.get("attachments") or []
     if attachments:
         desc = ", ".join(
@@ -504,6 +524,7 @@ class EventsBroker:
         followup_text: str = "",
         dispatch_prompt: str = "",
         subscription_id: str | None = None,
+        workspace_aliases: list[str] | None = None,
     ) -> list[dict]:
         channel = task.get("channel") or DEFAULT_CHANNEL
         subs = self.store.active_subscriptions(event_name=EVENT_TASK_CREATED, channel=channel, now=self.clock())
@@ -521,7 +542,13 @@ class EventsBroker:
             return []
 
         eff_task = {**task, "prompt": dispatch_prompt} if dispatch_prompt else task
-        event, body = _bounded_event(eff_task, kind=kind, followup_text=followup_text, dot_only_mode=self.dot_only_mode)
+        event, body = _bounded_event(
+            eff_task,
+            kind=kind,
+            followup_text=followup_text,
+            dot_only_mode=self.dot_only_mode,
+            workspace_aliases=workspace_aliases,
+        )
         outcomes = []
         any_ok = False
         for sub in subs:

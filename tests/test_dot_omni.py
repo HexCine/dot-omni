@@ -670,6 +670,119 @@ class DotOmniTests(unittest.TestCase):
         self.assertTrue(c_res["ok"])
         self.assertEqual(self.store.get_task(d_task["request_id"])["reply_status"], "cancelled")
 
+    def test_v042_self_service_multimodal_workspace_live_reload_and_list_threads(self):
+        import io
+        import zipfile
+
+        # Create a workspace with nested folders, markdown, PNG, DOCX, and blocked files
+        proj = Path(self.tmp.name) / "knowledge_vault"
+        (proj / "playbooks").mkdir(parents=True)
+        (proj / "playbooks" / "notes.md").write_text("Line 1\nTG Vault insight\nLine 3\n", encoding="utf-8")
+        (proj / "vault.sqlite3").write_bytes(b"SQLite format 3\x00")
+        png_bytes = base64.b64decode(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+        )
+        (proj / "screen.png").write_bytes(png_bytes)
+
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as zf:
+            zf.writestr(
+                "word/document.xml",
+                '<?xml version="1.0"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+                "<w:body><w:p><w:r><w:t>Hello from local DOCX</w:t></w:r></w:p></w:body></w:document>",
+            )
+        (proj / "brief.docx").write_bytes(buf.getvalue())
+
+        # Dashboard workspace endpoint must enforce CSRF nonce
+        with self.assertRaises(urllib.error.HTTPError) as ctx:
+            http_json(f"{self.base}/dashboard/workspace", {"action": "add", "path": str(proj)})
+        self.assertEqual(ctx.exception.code, 403)
+        ctx.exception.close()
+
+        # Mount workspace LIVE via /dashboard/workspace (no server restart!)
+        st_ok, ws_res = http_json(
+            f"{self.base}/dashboard/workspace",
+            {"action": "add", "path": str(proj)},
+            headers={"X-Dot-Omni-Nonce": self.app.dashboard_nonce},
+        )
+        self.assertEqual(st_ok, 200)
+        self.assertTrue(ws_res["enabled"])
+        self.assertEqual(ws_res["roots"][0]["alias"], "knowledge_vault")
+
+        # tools/list on /dot/mcp MUST immediately include dot_workspace_* and dot_list_threads
+        _, listed = http_json(f"{self.base}/dot/mcp", {"jsonrpc": "2.0", "id": 60, "method": "tools/list", "params": {}})
+        names = [t["name"] for t in listed["result"]["tools"]]
+        self.assertIn("dot_list_threads", names)
+        self.assertIn("dot_workspace_list", names)
+        self.assertIn("dot_workspace_read", names)
+
+        # Directory-aware listing shows playbooks/ dir, hides sqlite3
+        _, ls_resp = http_json(
+            f"{self.base}/dot/mcp",
+            {"jsonrpc": "2.0", "id": 61, "method": "tools/call", "params": {"name": "dot_workspace_list", "arguments": {"max_depth": 1}}},
+        )
+        ls_data = json.loads(ls_resp["result"]["content"][0]["text"])
+        types = {e["path"]: e["type"] for e in ls_data["entries"]}
+        self.assertEqual(types.get("knowledge_vault/playbooks/"), "dir")
+        self.assertFalse(any("sqlite3" in p for p in types))
+
+        # Glob listing finds nested markdown
+        _, glob_resp = http_json(
+            f"{self.base}/dot/mcp",
+            {"jsonrpc": "2.0", "id": 62, "method": "tools/call", "params": {"name": "dot_workspace_list", "arguments": {"glob": "*.md"}}},
+        )
+        glob_data = json.loads(glob_resp["result"]["content"][0]["text"])
+        self.assertTrue(any(e["path"].endswith("playbooks/notes.md") for e in glob_data["entries"]))
+
+        # Multimodal dot_workspace_read returns native MCP image for PNG
+        _, img_resp = http_json(
+            f"{self.base}/dot/mcp",
+            {"jsonrpc": "2.0", "id": 63, "method": "tools/call", "params": {"name": "dot_workspace_read", "arguments": {"path": "knowledge_vault/screen.png"}}},
+        )
+        blocks = img_resp["result"]["content"]
+        self.assertEqual(blocks[1]["type"], "image")
+        self.assertEqual(blocks[1]["mimeType"], "image/png")
+
+        # Multimodal dot_workspace_read extracts DOCX text
+        _, docx_resp = http_json(
+            f"{self.base}/dot/mcp",
+            {"jsonrpc": "2.0", "id": 64, "method": "tools/call", "params": {"name": "dot_workspace_read", "arguments": {"path": "knowledge_vault/brief.docx"}}},
+        )
+        self.assertIn("Hello from local DOCX", docx_resp["result"]["content"][0]["text"])
+
+        # dot_list_threads returns stored threads and outbound webhook advertises mounted roots
+        self._subscribe_dot("bb-dot")
+        auth = {"Authorization": f"Bearer {self.api_key}"}
+        st_m, msg = http_json(
+            f"{self.base}/api/messages",
+            {"channel": "bb-dot", "thread_id": "thr_vault_01", "text": "Continue TG Vault"},
+            headers=auth,
+        )
+        self.assertEqual(st_m, 200)
+        for _ in range(30):
+            if any(p["data"]["request_id"] == msg["request_id"] for _, p, _ in self.posted_webhooks):
+                break
+            time.sleep(0.05)
+        evt = next(p for _, p, _ in self.posted_webhooks if p["data"]["request_id"] == msg["request_id"])
+        self.assertIn("knowledge_vault", evt["data"]["text"])
+        self.assertIn("dot_workspace_list", evt["data"]["text"])
+
+        _, th_resp = http_json(
+            f"{self.base}/dot/mcp",
+            {"jsonrpc": "2.0", "id": 65, "method": "tools/call", "params": {"name": "dot_list_threads", "arguments": {"limit": 10}}},
+        )
+        th_data = json.loads(th_resp["result"]["content"][0]["text"])
+        self.assertTrue(any(t["thread_id"] == "thr_vault_01" for t in th_data["threads"]))
+
+        # Unmount via Bearer /api/workspace
+        st_rm, rm_res = http_json(
+            f"{self.base}/api/workspace",
+            {"action": "remove", "path": "knowledge_vault"},
+            headers=auth,
+        )
+        self.assertEqual(st_rm, 200)
+        self.assertFalse(rm_res["enabled"])
+
 
 if __name__ == "__main__":
     unittest.main()

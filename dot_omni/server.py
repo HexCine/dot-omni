@@ -88,6 +88,17 @@ DOT_SIDE_BASE_TOOLS = [
         },
     },
     {
+        "name": "dot_list_threads",
+        "description": "List recent conversation threads stored locally in dot-omni (thread_id, turn count, last prompt) so you can inspect past chats yourself via dot_get_thread_history.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "limit": {"type": "integer", "minimum": 1, "maximum": 50},
+            },
+            "additionalProperties": False,
+        },
+    },
+    {
         "name": "dot_get_thread_history",
         "description": "Fetch previous turns in the same thread_id so you can keep full continuity across multi-turn conversations.",
         "inputSchema": {
@@ -173,23 +184,25 @@ DOT_SIDE_BASE_TOOLS = [
 DOT_WORKSPACE_TOOLS = [
     {
         "name": "dot_workspace_list",
-        "description": "List files inside the owner's explicitly mounted read-only workspace directory (secrets and binaries are hidden).",
+        "description": "List subdirectories and files inside the owner's explicitly mounted read-only workspace folders (secrets and executables are hidden). Use this before asking the user to send files.",
         "inputSchema": {
             "type": "object",
             "properties": {
-                "subpath": {"type": "string", "description": "Optional relative subdirectory inside a mounted root."},
+                "subpath": {"type": "string", "description": "Optional relative subdirectory or root alias (e.g. 'tg-vault/playbooks')."},
                 "max_entries": {"type": "integer", "minimum": 1, "maximum": 200},
+                "max_depth": {"type": "integer", "minimum": 1, "maximum": 8, "description": "Directory traversal depth (default 2, or 6 when glob is set)."},
+                "glob": {"type": "string", "description": "Optional case-insensitive filename/path wildcard (e.g. '*.md', '*vault*')."},
             },
             "additionalProperties": False,
         },
     },
     {
         "name": "dot_workspace_read",
-        "description": "Read numbered lines from a text/code file inside an explicitly mounted read-only workspace directory.",
+        "description": "Read a file inside a mounted read-only workspace folder: numbered lines for text/code/markdown (up to 8 MB paginated), native vision image for PNG/JPEG/WebP/GIF, or extracted text for PDF/DOCX/XLSX/PPTX/ODT.",
         "inputSchema": {
             "type": "object",
             "properties": {
-                "path": {"type": "string", "description": "Relative file path returned by dot_workspace_list."},
+                "path": {"type": "string", "description": "Relative file path returned by dot_workspace_list or dot_workspace_search."},
                 "start_line": {"type": "integer", "minimum": 1},
                 "end_line": {"type": "integer", "minimum": 1},
             },
@@ -199,12 +212,13 @@ DOT_WORKSPACE_TOOLS = [
     },
     {
         "name": "dot_workspace_search",
-        "description": "Search text across files in explicitly mounted read-only workspace directories.",
+        "description": "Search text across files (up to 2 MB each) in explicitly mounted read-only workspace directories.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "query": {"type": "string"},
                 "subpath": {"type": "string"},
+                "glob": {"type": "string", "description": "Optional filename/path wildcard filter (e.g. '*.md', '*.py')."},
                 "max_matches": {"type": "integer", "minimum": 1, "maximum": 60},
             },
             "required": ["query"],
@@ -557,6 +571,7 @@ class GatewayApp:
         public_base_url: str = "",
         tunnel_mode: str = "",
         workspace_roots: list[str] | None = None,
+        config_file: Path | None = None,
     ):
         self.store = store
         self.broker = broker
@@ -567,10 +582,60 @@ class GatewayApp:
         self.allow_plain_dot_mcp = allow_plain_dot_mcp
         self.public_base_url = public_base_url.rstrip("/")
         self.tunnel_mode = tunnel_mode
+        self.config_file = config_file
+        self._workspace_lock = threading.Lock()
         self.workspace = WorkspaceSandbox(workspace_roots)
         self.dashboard_nonce = secrets.token_urlsafe(24)
         self._waiters: dict[str, set[threading.Event]] = {}
         self._waiters_lock = threading.Lock()
+
+    def workspace_root_entries(self) -> list[dict]:
+        with self._workspace_lock:
+            return [{"alias": a, "path": str(p)} for a, p in self.workspace.roots]
+
+    def _persist_workspace_roots(self, paths: list[str]) -> None:
+        if not self.config_file or not self.config_file.is_file():
+            return
+        try:
+            cfg = json.loads(self.config_file.read_text(encoding="utf-8-sig"))
+            cfg["workspace_roots"] = paths
+            self.config_file.write_text(json.dumps(cfg, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        except Exception:
+            pass
+
+    def add_workspace_root(self, raw_path: str) -> list[dict]:
+        cleaned = (raw_path or "").strip()
+        if not cleaned:
+            raise ValueError("Directory path is required")
+        target = Path(cleaned).expanduser().resolve()
+        if not target.is_dir():
+            raise ValueError(f"Directory does not exist: {cleaned}")
+        with self._workspace_lock:
+            paths = [str(p) for _, p in self.workspace.roots]
+            if str(target) not in paths:
+                paths.append(str(target))
+            self.workspace = WorkspaceSandbox(paths)
+            self._persist_workspace_roots([str(p) for _, p in self.workspace.roots])
+            return [{"alias": a, "path": str(p)} for a, p in self.workspace.roots]
+
+    def remove_workspace_root(self, path_or_alias: str) -> list[dict]:
+        needle = (path_or_alias or "").strip()
+        if not needle:
+            raise ValueError("Path or alias is required")
+        resolved_needle = ""
+        try:
+            resolved_needle = str(Path(needle).expanduser().resolve())
+        except Exception:
+            pass
+        with self._workspace_lock:
+            kept = [
+                str(p)
+                for a, p in self.workspace.roots
+                if a != needle and str(p) != needle and (not resolved_needle or str(p) != resolved_needle)
+            ]
+            self.workspace = WorkspaceSandbox(kept)
+            self._persist_workspace_roots([str(p) for _, p in self.workspace.roots])
+            return [{"alias": a, "path": str(p)} for a, p in self.workspace.roots]
 
     @property
     def public_dot_mcp_url(self) -> str:
@@ -684,7 +749,12 @@ class GatewayApp:
             threading.Thread(
                 target=self.broker.dispatch_task,
                 args=(task,),
-                kwargs={"kind": "task", "dispatch_prompt": dispatch_prompt, "subscription_id": subscription_id},
+                kwargs={
+                    "kind": "task",
+                    "dispatch_prompt": dispatch_prompt,
+                    "subscription_id": subscription_id,
+                    "workspace_aliases": self.workspace.aliases,
+                },
                 daemon=True,
             ).start()
         return task
@@ -771,6 +841,8 @@ class GatewayApp:
                 task["quota_policy"] = "dot_only"
                 if not str(task.get("prompt", "")).lstrip().startswith("Только внутри"):
                     task["prompt"] = DOT_ONLY_INSTRUCTION + str(task.get("prompt", ""))
+            if self.workspace.enabled:
+                task["workspace_roots"] = self.workspace.aliases
             content: list[dict] = [{"type": "text", "text": json.dumps(task, ensure_ascii=False, indent=2)}]
             img_count = 0
             for att in self.store.list_attachments_with_data(rid):
@@ -789,6 +861,9 @@ class GatewayApp:
             if not att:
                 return self._mcp_json({"error": "Attachment not found"}, is_error=True)
             return {"content": attachment_to_mcp_content(att)}
+        if name == "dot_list_threads":
+            limit = _safe_int(args.get("limit"), 25, 1, 50)
+            return self._mcp_json({"threads": self.store.list_threads(limit=limit)})
         if name == "dot_get_thread_history":
             tid = str(args.get("thread_id") or "").strip()
             if not tid:
@@ -854,20 +929,29 @@ class GatewayApp:
                 return self._mcp_json({"error": "Workspace read access is disabled by the owner"}, is_error=True)
             try:
                 if name == "dot_workspace_list":
-                    return self._mcp_json(self.workspace.list_files(str(args.get("subpath") or ""), _safe_int(args.get("max_entries"), 80, 1, 200)))
-                if name == "dot_workspace_read":
+                    raw_depth = args.get("max_depth")
+                    max_depth = _safe_int(raw_depth, 2, 1, 8) if raw_depth is not None else None
                     return self._mcp_json(
-                        self.workspace.read_file(
-                            str(args.get("path") or ""),
-                            _safe_int(args.get("start_line"), 1, 1, 1_000_000),
-                            _safe_int(args.get("end_line"), 200, 1, 1_000_000),
+                        self.workspace.list_files(
+                            str(args.get("subpath") or ""),
+                            _safe_int(args.get("max_entries"), 80, 1, 200),
+                            max_depth=max_depth,
+                            glob=str(args.get("glob") or ""),
                         )
                     )
+                if name == "dot_workspace_read":
+                    blocks = self.workspace.read_file_mcp_content(
+                        str(args.get("path") or ""),
+                        _safe_int(args.get("start_line"), 1, 1, 1_000_000),
+                        _safe_int(args.get("end_line"), 200, 1, 1_000_000),
+                    )
+                    return {"content": blocks}
                 return self._mcp_json(
                     self.workspace.search_text(
                         str(args.get("query") or ""),
                         str(args.get("subpath") or ""),
                         _safe_int(args.get("max_matches"), 30, 1, 60),
+                        glob=str(args.get("glob") or ""),
                     )
                 )
             except ValueError as exc:
@@ -1115,7 +1199,7 @@ class GatewayApp:
             threading.Thread(
                 target=self.broker.dispatch_task,
                 args=(task,),
-                kwargs={"kind": "followup", "followup_text": msg},
+                kwargs={"kind": "followup", "followup_text": msg, "workspace_aliases": self.workspace.aliases},
                 daemon=True,
             ).start()
             if bool(args.get("wait", False)):
@@ -1390,6 +1474,7 @@ def make_server(app: GatewayApp, host: str = "127.0.0.1", port: int = 8765) -> T
                     "stats": app.store.stats(),
                     "public_url": app.public_dot_mcp_url,
                     "workspace_roots": [a for a, _ in app.workspace.roots],
+                    "workspace_entries": app.workspace_root_entries(),
                 })
                 return
             if path == "/v1/models":
@@ -1397,6 +1482,12 @@ def make_server(app: GatewayApp, host: str = "127.0.0.1", port: int = 8765) -> T
                     self._send_json(401, {"error": "Unauthorized"})
                     return
                 self._send_json(200, {"object": "list", "data": [{"object": "model", **m} for m in DOT_MODELS]})
+                return
+            if path == "/api/workspace":
+                if not app.check_bearer(self.headers.get("Authorization")):
+                    self._send_json(401, {"error": "Unauthorized"})
+                    return
+                self._send_json(200, {"enabled": app.workspace.enabled, "roots": app.workspace_root_entries()})
                 return
             if path == "/api/subscriptions":
                 if not app.check_bearer(self.headers.get("Authorization")):
@@ -1518,6 +1609,26 @@ def make_server(app: GatewayApp, host: str = "127.0.0.1", port: int = 8765) -> T
                 self._send_json(200, {"ok": ok, "request_id": rid})
                 return
 
+            if path == "/dashboard/workspace":
+                if not self._check_dashboard_nonce():
+                    self._send_json(403, {"error": "Invalid dashboard nonce or origin"})
+                    return
+                action = str(body.get("action") or "").strip().lower()
+                raw_path = str(body.get("path") or "").strip()
+                try:
+                    if action == "add":
+                        entries = app.add_workspace_root(raw_path)
+                    elif action == "remove":
+                        entries = app.remove_workspace_root(raw_path)
+                    else:
+                        self._send_json(400, {"error": "action must be 'add' or 'remove'"})
+                        return
+                except ValueError as exc:
+                    self._send_json(400, {"error": str(exc)})
+                    return
+                self._send_json(200, {"ok": True, "enabled": app.workspace.enabled, "roots": entries})
+                return
+
             if path == "/dashboard/selftest":
                 if not self._check_dashboard_nonce():
                     self._send_json(403, {"error": "Invalid dashboard nonce or origin"})
@@ -1534,6 +1645,23 @@ def make_server(app: GatewayApp, host: str = "127.0.0.1", port: int = 8765) -> T
             # All local control / API routes require Bearer token
             if not app.check_bearer(self.headers.get("Authorization")):
                 self._send_json(401, {"error": "Unauthorized"})
+                return
+
+            if path == "/api/workspace":
+                action = str(body.get("action") or "").strip().lower()
+                raw_path = str(body.get("path") or "").strip()
+                try:
+                    if action == "add":
+                        entries = app.add_workspace_root(raw_path)
+                    elif action == "remove":
+                        entries = app.remove_workspace_root(raw_path)
+                    else:
+                        self._send_json(400, {"error": "action must be 'add' or 'remove'"})
+                        return
+                except ValueError as exc:
+                    self._send_json(400, {"error": str(exc)})
+                    return
+                self._send_json(200, {"ok": True, "enabled": app.workspace.enabled, "roots": entries})
                 return
 
             # 3. Native BB dot-launcher / CLI API

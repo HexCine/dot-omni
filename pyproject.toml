@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "dot-omni"
-version = "0.4.1"
+version = "0.4.2"
 description = "Zero-dependency local MCP & OpenAI-compatible gateway for OpenAI ChatGPT Dots with native multimodal image/file attachments and Dot-only quota guardrails"
 readme = "README.md"
 license = {text = "MIT"}
