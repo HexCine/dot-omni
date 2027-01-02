@@ -783,6 +783,18 @@ class DotOmniTests(unittest.TestCase):
         self.assertEqual(st_rm, 200)
         self.assertFalse(rm_res["enabled"])
 
+        # Graceful /api/shutdown requires Bearer auth and triggers on_shutdown hook
+        stopped = threading.Event()
+        self.app.on_shutdown = stopped.set
+        with self.assertRaises(urllib.error.HTTPError) as ctx2:
+            http_json(f"{self.base}/api/shutdown", {})
+        self.assertEqual(ctx2.exception.code, 401)
+        ctx2.exception.close()
+        st_sd, sd_res = http_json(f"{self.base}/api/shutdown", {}, headers=auth)
+        self.assertEqual(st_sd, 200)
+        self.assertTrue(sd_res["ok"])
+        self.assertTrue(stopped.wait(timeout=2.0))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -90,6 +90,12 @@ python -m dot_omni autostart install
    - Click **Create** → **Connect**.
 3. Click **Copy Boot Prompt** in the Dashboard and send it once to your Dot. Done!
 
+### Step 4 — Optional: Let Dot Read Your Local Folders Directly (Read-Only, $0 Shared Quota)
+Want Dot to inspect your notes, code, screenshots, PDFs, or Office docs **on its own** instead of asking you to paste them?
+1. Open **`http://127.0.0.1:8765/`** → card **4. Workspace & DB** → paste a folder path and click **`+ Add`** (or run `python -m dot_omni workspace add ./my-project`).
+2. **Only the very first time** you mount a folder: in **ChatGPT → Plugin Settings → `dot-omni`**, click **Refresh tools** so ChatGPT loads `dot_workspace_list`, `dot_workspace_read`, and `dot_workspace_search`.
+3. Done! Adding or removing more folders later applies **live with zero restart and no refresh needed**. Secrets (`.env*`, keys, `config.json`, databases, executables) are always blocked.
+
 ---
 
 ## Connect Any AI Client in One Command
@@ -225,6 +231,21 @@ No. The server refuses to bind to anything except loopback (<code>127.0.0.1</cod
 <details>
 <summary><strong>How long does a ChatGPT Dot webhook subscription last?</strong></summary>
 By default 7 days (configurable up to 30 days via MCP Events <code>ttlMs</code>). The Control Dashboard and <code>dot-omni doctor</code> automatically show remaining hours and warn you when &lt;24 hours remain so you can renew in 1 click.
+</details>
+
+<details>
+<summary><strong>ChatGPT says "Failed to refresh tools" or public tunnel shows HTTP 502?</strong></summary>
+Open <code>http://127.0.0.1:8765/</code> and click <strong>Test URL</strong> in Step 2:
+<ul>
+  <li>If you use <strong>Serveo</strong> and previously force-killed the terminal/process, Serveo can temporarily lock the old subdomain for 5–15 minutes (<code>remote port forwarding failed for listen port 80</code>). <code>dot-omni</code> retries automatically with polite backoff — wait until Step 2 turns green <code>OK</code>, then click <strong>Refresh tools</strong> in ChatGPT.</li>
+  <li>Always stop or restart cleanly with <code>python -m dot_omni stop</code> (closes SSH cleanly so Serveo releases your subdomain immediately).</li>
+  <li>For a permanent HTTPS URL that never hangs on reconnects, choose <strong>Tailscale Funnel</strong> in <code>dot-omni setup</code>.</li>
+</ul>
+</details>
+
+<details>
+<summary><strong>Dot still asks me to paste files or previous chats manually?</strong></summary>
+Make sure (1) at least one folder is mounted in Dashboard Step 4 (or via <code>dot-omni workspace add &lt;dir&gt;</code>), (2) you clicked <strong>Refresh tools</strong> once in ChatGPT → Plugins → <code>dot-omni</code> after mounting your first folder, and (3) you sent the updated <strong>Boot Prompt</strong> from the Dashboard so Dot knows read-only <code>dot-omni</code> MCP tools use <strong>$0 shared Codex/Work quota</strong>.
 </details>
 
 ---

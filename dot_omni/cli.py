@@ -7,6 +7,7 @@ import mimetypes
 import os
 import secrets
 import shutil
+import signal
 import subprocess
 import sys
 import threading
@@ -309,6 +310,7 @@ def main(argv: list[str] | None = None) -> int:
     p_bb.add_argument("--subscription-id", default="")
 
     sub.add_parser("doctor", help="Check local gateway, live public tunnel, subscriptions, autostart, and clients")
+    sub.add_parser("stop", help="Gracefully stop the running local dot-omni gateway & tunnel (avoids Serveo 502 locks)")
 
     args = parser.parse_args(argv)
     home: Path = args.home
@@ -412,6 +414,25 @@ def main(argv: list[str] | None = None) -> int:
         threading.Thread(target=_loop, daemon=True).start()
         return stop_ev
 
+    if cmd == "stop":
+        host = cfg.get("host", "127.0.0.1")
+        port = int(cfg.get("port", 8765))
+        if not _check_already_running(host, port):
+            print(f"dot-omni is not running on http://{host}:{port}/.")
+            return 0
+        try:
+            _api(cfg, "/api/shutdown", {}, timeout=5)
+        except Exception as exc:
+            print(f"Could not request graceful shutdown ({exc}).", file=sys.stderr)
+            return 1
+        for _ in range(25):
+            time.sleep(0.2)
+            if not _check_already_running(host, port):
+                print("dot-omni stopped cleanly (SSH tunnel closed gracefully).")
+                return 0
+        print("Shutdown signal sent; gateway is still exiting.")
+        return 0
+
     if cmd == "up":
         host = cfg.get("host", "127.0.0.1")
         port = args.port or int(cfg.get("port", 8765))
@@ -439,6 +460,18 @@ def main(argv: list[str] | None = None) -> int:
         store = Store(cfg["db_path"])
         prune_stop = _start_pruner(store, int(cfg.get("attachment_retention_days", 7)))
         broker = EventsBroker(store, dot_only_mode=dot_only)
+        stop_ev = threading.Event()
+        proc_box: list[subprocess.Popen | None] = [None]
+
+        def _graceful_stop(*_a):
+            stop_ev.set()
+            p = proc_box[0]
+            if p and p.poll() is None:
+                try:
+                    p.terminate()
+                except Exception:
+                    pass
+
         app = GatewayApp(
             store,
             broker,
@@ -449,7 +482,12 @@ def main(argv: list[str] | None = None) -> int:
             tunnel_mode=tunnel_mode,
             workspace_roots=list(cfg.get("workspace_roots") or []),
             config_file=config_path(home),
+            on_shutdown=_graceful_stop,
         )
+        try:
+            signal.signal(signal.SIGTERM, _graceful_stop)
+        except Exception:
+            pass
         try:
             httpd = make_server(app, host=host, port=port)
         except OSError as exc:
@@ -493,19 +531,37 @@ def main(argv: list[str] | None = None) -> int:
             tc_bin = shutil.which("tunnel-client") or "tunnel-client"
             cmd_list = [tc_bin, "run", "--profile-file", str(use_oai)]
 
-        proc = None
+        backoff = 3
         try:
-            while True:
+            while not stop_ev.is_set():
                 print(f"[dot-omni up] Launching tunnel: {' '.join(cmd_list)}", flush=True)
+                started = time.monotonic()
                 proc = subprocess.Popen(cmd_list, stdin=subprocess.DEVNULL)
-                rc = proc.wait()
-                print(f"[dot-omni up] Tunnel exited ({rc}); reconnecting in 3s...", flush=True)
-                time.sleep(3)
+                proc_box[0] = proc
+                while proc.poll() is None and not stop_ev.is_set():
+                    stop_ev.wait(0.3)
+                if stop_ev.is_set():
+                    break
+                rc = proc.returncode
+                if time.monotonic() - started >= 15.0:
+                    backoff = 3
+                print(f"[dot-omni up] Tunnel exited ({rc}); reconnecting in {backoff}s...", flush=True)
+                stop_ev.wait(backoff)
+                backoff = min(15, backoff + 3)
         except KeyboardInterrupt:
             print("\nStopping dot-omni + tunnel...", flush=True)
-            if proc and proc.poll() is None:
-                proc.terminate()
         finally:
+            stop_ev.set()
+            p = proc_box[0]
+            if p and p.poll() is None:
+                try:
+                    p.terminate()
+                    p.wait(timeout=3)
+                except Exception:
+                    try:
+                        p.kill()
+                    except Exception:
+                        pass
             prune_stop.set()
             httpd.shutdown()
             httpd.server_close()
@@ -527,6 +583,16 @@ def main(argv: list[str] | None = None) -> int:
         store = Store(cfg["db_path"])
         prune_stop = _start_pruner(store, int(cfg.get("attachment_retention_days", 7)))
         broker = EventsBroker(store, dot_only_mode=dot_only)
+        httpd_box: list = [None]
+
+        def _stop_serve(*_a):
+            h = httpd_box[0]
+            if h is not None:
+                try:
+                    h.shutdown()
+                except Exception:
+                    pass
+
         app = GatewayApp(
             store,
             broker,
@@ -538,9 +604,11 @@ def main(argv: list[str] | None = None) -> int:
             tunnel_mode=str(saved_tunnel.get("mode") or ""),
             workspace_roots=list(cfg.get("workspace_roots") or []),
             config_file=config_path(home),
+            on_shutdown=_stop_serve,
         )
         try:
             httpd = make_server(app, host=host, port=port)
+            httpd_box[0] = httpd
         except OSError as exc:
             prune_stop.set()
             store.close()

@@ -572,6 +572,7 @@ class GatewayApp:
         tunnel_mode: str = "",
         workspace_roots: list[str] | None = None,
         config_file: Path | None = None,
+        on_shutdown=None,
     ):
         self.store = store
         self.broker = broker
@@ -583,6 +584,7 @@ class GatewayApp:
         self.public_base_url = public_base_url.rstrip("/")
         self.tunnel_mode = tunnel_mode
         self.config_file = config_file
+        self.on_shutdown = on_shutdown
         self._workspace_lock = threading.Lock()
         self.workspace = WorkspaceSandbox(workspace_roots)
         self.dashboard_nonce = secrets.token_urlsafe(24)
@@ -1483,6 +1485,14 @@ def make_server(app: GatewayApp, host: str = "127.0.0.1", port: int = 8765) -> T
                     return
                 self._send_json(200, {"object": "list", "data": [{"object": "model", **m} for m in DOT_MODELS]})
                 return
+            if path == "/api/shutdown":
+                if not callable(app.on_shutdown):
+                    self._send_json(400, {"ok": False, "error": "Shutdown hook not available"})
+                    return
+                self._send_json(200, {"ok": True, "stopping": True})
+                threading.Thread(target=app.on_shutdown, daemon=True).start()
+                return
+
             if path == "/api/workspace":
                 if not app.check_bearer(self.headers.get("Authorization")):
                     self._send_json(401, {"error": "Unauthorized"})
@@ -1645,6 +1655,14 @@ def make_server(app: GatewayApp, host: str = "127.0.0.1", port: int = 8765) -> T
             # All local control / API routes require Bearer token
             if not app.check_bearer(self.headers.get("Authorization")):
                 self._send_json(401, {"error": "Unauthorized"})
+                return
+
+            if path == "/api/shutdown":
+                if not callable(app.on_shutdown):
+                    self._send_json(400, {"ok": False, "error": "Shutdown hook not available"})
+                    return
+                self._send_json(200, {"ok": True, "stopping": True})
+                threading.Thread(target=app.on_shutdown, daemon=True).start()
                 return
 
             if path == "/api/workspace":

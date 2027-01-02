@@ -449,6 +449,7 @@ async function addWorkspaceRoot() {
   const inp = document.getElementById("ws-input");
   const path = (inp.value || "").trim();
   if (!path) return;
+  const hadNone = !document.querySelector("#ws-chips .chip");
   try {
     const r = await fetch("/dashboard/workspace", {
       method: "POST",
@@ -458,7 +459,13 @@ async function addWorkspaceRoot() {
     const d = await r.json();
     if (!r.ok) { toast(d.error || "Failed to add folder"); return; }
     inp.value = "";
-    toast(LANG === "ru" ? "Папка добавлена (read-only)" : "Read-only folder mounted");
+    if (hadNone) {
+      toast(LANG === "ru"
+        ? "Первая папка подключена! Нажмите «Обновить инструменты» 1 раз в ChatGPT → Плагины → dot-omni"
+        : "First folder mounted! Click 'Refresh tools' once in ChatGPT → Plugins → dot-omni");
+    } else {
+      toast(LANG === "ru" ? "Папка добавлена на лету (read-only)" : "Read-only folder mounted live");
+    }
     refresh();
   } catch (e) { toast(e.message); }
 }
